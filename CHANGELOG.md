@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `Request.pas` compiles without warnings on FPC 3.2.2. Debug output is now
+  behind `{$IFDEF DEBUG}`, and the debug OpenSSL version uses
+  `OpenSSLGetVersion` instead of the deprecated `SSLeay_version`. No runtime
+  behaviour changes.
+
 ## [1.5.0] - 2026-11-09
 
 ### Added
