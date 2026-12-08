@@ -12,6 +12,7 @@
 ![Supports macOS](https://img.shields.io/badge/support-macOS-F59E0B?logo=Apple)
 [![Version](https://img.shields.io/badge/version-1.5.0-8B5CF6.svg)](CHANGELOG.md)
 [![Docs](https://img.shields.io/badge/docs-online-4338CA.svg)](https://ikelaiah.github.io/request-fp/)
+[![Part of FP Toolkit](https://img.shields.io/badge/part%20of-FP%20Toolkit-1D3EC2.svg)](https://ikelaiah.github.io/fp-toolkit/)
 
 An easy, memory-safe HTTP client for Free Pascal. Request-FP wraps FPC's HTTP
 stack with a small API, automatic cleanup, and no application-level
