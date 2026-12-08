@@ -278,8 +278,8 @@ type
         end;
     }
     class function Delete(const URL: string; const Headers: array of TKeyValue; const Params: array of TKeyValue): TResponse; static;
-    
-    {
+
+    (*
       @description Performs a simple HTTP POST request with JSON data
       
       @usage Use for quick POST requests with JSON data without configuring many options
@@ -304,7 +304,7 @@ type
           
           WriteLn('Status: ', Response.StatusCode);
         end;
-    }
+    *)
     class function PostJSON(const URL: string; const JSON: string; const Headers: array of TKeyValue; const Params: array of TKeyValue): TResponse; static;
     class function PostJSON(const URL: string; const JSON: TJSONData; const Headers: array of TKeyValue; const Params: array of TKeyValue): TResponse; static; overload;
 
@@ -799,7 +799,7 @@ end;
 procedure EnsureSSL;
 var
   ErrorMsg: string;
-  {$IFDEF WINDOWS}
+  {$IF DEFINED(DEBUG) AND DEFINED(WINDOWS)}
   SSLPath, CryptoPath: string;
   {$ENDIF}
 begin
@@ -807,14 +807,15 @@ begin
     Exit;
 
   try
-    if DEBUG_MODE then
-      WriteLn('[DEBUG] Initializing OpenSSL...');
+    {$IFDEF DEBUG}
+    WriteLn('[DEBUG] Initializing OpenSSL...');
+    {$ENDIF}
 
     if not InitSSLInterface then
       raise ERequestError.Create('Could not load the OpenSSL libraries');
     SSLInitialized := True;
 
-    if DEBUG_MODE then
+    {$IFDEF DEBUG}
     begin
       WriteLn('[DEBUG] OpenSSL initialized successfully');
       {$IFDEF WINDOWS}
@@ -834,19 +835,21 @@ begin
       {$ENDIF}
 
       try
-        WriteLn('[DEBUG] OpenSSL version: ', SSLeay_version(0));
+        WriteLn('[DEBUG] OpenSSL version: ', OpenSSLGetVersion(0));
       except
         on E: Exception do
           WriteLn('[DEBUG] ERROR getting OpenSSL version: ', E.Message);
       end;
     end;
+    {$ENDIF}
   except
     on E: Exception do
     begin
       ErrorMsg := 'OpenSSL initialization failed: ' + E.Message + LineEnding +
                   SSLSetupHint;
-      if DEBUG_MODE then
-        WriteLn(ErrorMsg);
+      {$IFDEF DEBUG}
+      WriteLn(ErrorMsg);
+      {$ENDIF}
       raise ERequestError.Create(ErrorMsg);
     end;
   end;
@@ -891,7 +894,9 @@ end;
 
 class operator TResponse.Finalize(var Response: TResponse);
 begin
-  if DEBUG_MODE then WriteLn('[DEBUG] TResponse.Finalize called');
+  {$IFDEF DEBUG}
+  WriteLn('[DEBUG] TResponse.Finalize called');
+  {$ENDIF}
 
   // Called automatically when a TResponse goes out of scope or is freed
   if Assigned(Response.FJSON) then
@@ -1070,6 +1075,7 @@ end;
 
 function TResponse.Bytes: TBytes;
 begin
+  Result := nil;
   SetLength(Result, Length(FContent));
   if Length(FContent) > 0 then
     Move(Pointer(FContent)^, Result[0], Length(FContent));
@@ -1279,6 +1285,7 @@ end;
 
 function TResponseSink.Read(var Buffer; Count: Longint): Longint;
 begin
+  Result := 0;
   raise EStreamError.Create('TResponseSink is write-only');
 end;
 
@@ -1785,6 +1792,7 @@ end;
 
 function TMultipartStream.Write(const Buffer; Count: Longint): Longint;
 begin
+  Result := 0;
   raise EStreamError.Create('TMultipartStream is read-only');
 end;
 
