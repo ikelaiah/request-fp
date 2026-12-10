@@ -603,6 +603,14 @@ implementation
 uses
   ssockets, DateUtils, base64, URIParser;
 
+{ FPC 3.2.x exposes the OpenSSL library names as writable variables
+  (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
+  Unleashed Pascal) replaced them with constants that already list
+  OpenSSL 3 first, so the name overrides below only apply to the old loader. }
+{$IF DECLARED(DLLSSLName)}
+  {$DEFINE LEGACY_OPENSSL_LOADER}
+{$ENDIF}
+
 const
   FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
   TIMEOUT_TOLERANCE_MS = 50;
@@ -619,7 +627,12 @@ var
   GProxyPort: Integer = 0;
   GProxyUser: string = '';
   GProxyPassword: string = '';
- 
+  {$IF DEFINED(DARWIN) AND NOT DEFINED(LEGACY_OPENSSL_LOADER)}
+  { Full paths to a Homebrew/MacPorts OpenSSL 3, tried before FPC's default search. }
+  GDarwinSSLLib: string = '';
+  GDarwinCryptoLib: string = '';
+  {$ENDIF}
+
 function ReadStreamAsUTF8String(AStream: TStream): string;
 var
   Raw: RawByteString;
@@ -708,6 +721,7 @@ begin
   end;
 end;
 
+{$IFDEF LEGACY_OPENSSL_LOADER}
 procedure ConfigureOpenSSL3LibraryNames;
 begin
   { FPC 3.2.2 supports the OpenSSL 3 API, but its Windows loader still
@@ -722,8 +736,9 @@ begin
   {$ENDIF}
 end;
 {$ENDIF}
+{$ENDIF}
 
-{$IFDEF UNIX}
+{$IF DEFINED(UNIX) AND DEFINED(LEGACY_OPENSSL_LOADER)}
 procedure ConfigureOpenSSL3Versions;
 var
   I: Integer;
@@ -758,8 +773,14 @@ begin
     if FileExists(Dirs[I] + 'libssl.3.dylib') and
        FileExists(Dirs[I] + 'libcrypto.3.dylib') then
     begin
+      {$IFDEF LEGACY_OPENSSL_LOADER}
       DLLSSLName := Dirs[I] + 'libssl';
       DLLUtilName := Dirs[I] + 'libcrypto';
+      {$ELSE}
+      { The newer loader takes explicit names as full file names. }
+      GDarwinSSLLib := Dirs[I] + 'libssl.3.dylib';
+      GDarwinCryptoLib := Dirs[I] + 'libcrypto.3.dylib';
+      {$ENDIF}
       Exit;
     end;
 end;
@@ -811,6 +832,11 @@ begin
     WriteLn('[DEBUG] Initializing OpenSSL...');
     {$ENDIF}
 
+    {$IF DEFINED(DARWIN) AND NOT DEFINED(LEGACY_OPENSSL_LOADER)}
+    if (GDarwinSSLLib <> '') and InitSSLInterface(GDarwinSSLLib, GDarwinCryptoLib) then
+      // Loaded from Homebrew/MacPorts
+    else
+    {$ENDIF}
     if not InitSSLInterface then
       raise ERequestError.Create('Could not load the OpenSSL libraries');
     SSLInitialized := True;
@@ -2562,10 +2588,10 @@ initialization
   GRedirectGuard := TRedirectGuard.Create;
   { OpenSSL loads lazily on the first HTTPS request. Only pick the
     library names here so FPC's own loader finds OpenSSL 3 as well. }
-  {$IFDEF WINDOWS}
+  {$IF DEFINED(WINDOWS) AND DEFINED(LEGACY_OPENSSL_LOADER)}
   ConfigureOpenSSL3LibraryNames;
   {$ENDIF}
-  {$IFDEF UNIX}
+  {$IF DEFINED(UNIX) AND DEFINED(LEGACY_OPENSSL_LOADER)}
   ConfigureOpenSSL3Versions;
   {$ENDIF}
   {$IFDEF DARWIN}
