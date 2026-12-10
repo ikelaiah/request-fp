@@ -4,8 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-10
+
 ### Fixed
 
+- Builds with FPC 3.3.1 (main, e.g. Unleashed Pascal). Its `openssl` unit
+  dropped `DLLSSLName` / `DLLUtilName`, so the OpenSSL 3 name overrides now
+  only apply to FPC 3.2.x; FPC 3.3.1 already looks for OpenSSL 3 first.
 - `Request.pas` compiles without warnings on FPC 3.2.2. Debug output is now
   behind `{$IFDEF DEBUG}`, and the debug OpenSSL version uses
   `OpenSSLGetVersion` instead of the deprecated `SSLeay_version`. No runtime
