@@ -282,7 +282,7 @@ jobs:
         run: .\run-tests.ps1 -LeakCheck
 
   macos:
-    name: macOS (FPC 3.2.2, Homebrew)
+    name: macOS (FPC 3.2.4, Homebrew)
     runs-on: macos-15
     timeout-minutes: 30
 
@@ -301,7 +301,7 @@ jobs:
         run: |
           set -euo pipefail
           fpc -iV
-          test "$(fpc -iV)" = "3.2.2"
+          test "$(fpc -iV)" = "3.2.4"
 
       - name: Build all examples
         shell: bash
