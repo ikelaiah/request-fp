@@ -112,7 +112,7 @@ order; `docs/docsprout.json` holds the name, colours, banner, and home-page
 cards. Pages deploy to GitHub Pages from `main`.
 
 ```bash
-python -m pip install "https://github.com/ikelaiah/docsprout/archive/refs/tags/v1.5.0.zip"
+python -m pip install "https://github.com/ikelaiah/docsprout/archive/refs/tags/v1.21.3.zip"
 docsprout serve          # preview at http://127.0.0.1:8000
 docsprout check          # what CI runs
 docsprout audit --strict

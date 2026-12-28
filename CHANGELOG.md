@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-28
+
+### Documentation
+
+- Use DocSprout 1.21.3 for local builds, CI checks and the [documentation site](https://ikelaiah.github.io/request-fp/). The default user agent is now `Request-FP/1.5.2`. The HTTP client API is unchanged.
+
 ## [1.5.1] - 2026-12-10
 
 ### Fixed
