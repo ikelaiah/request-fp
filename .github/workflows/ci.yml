@@ -23,13 +23,13 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install DocSprout 1.5.0
+      - name: Install DocSprout 1.21.3
         shell: bash
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/docsprout"
           "$RUNNER_TEMP/docsprout/bin/python" -m pip install --quiet \
-            "https://github.com/ikelaiah/docsprout/archive/refs/tags/v1.5.0.zip"
+            "https://github.com/ikelaiah/docsprout/archive/refs/tags/v1.21.3.zip"
           echo "$RUNNER_TEMP/docsprout/bin" >> "$GITHUB_PATH"
 
       - name: Validate the site
@@ -282,7 +282,7 @@ jobs:
         run: .\run-tests.ps1 -LeakCheck
 
   macos:
-    name: macOS (FPC 3.2.2, Homebrew)
+    name: macOS (FPC 3.2.4, Homebrew)
     runs-on: macos-15
     timeout-minutes: 30
 
@@ -301,7 +301,7 @@ jobs:
         run: |
           set -euo pipefail
           fpc -iV
-          test "$(fpc -iV)" = "3.2.2"
+          test "$(fpc -iV)" = "3.2.4"
 
       - name: Build all examples
         shell: bash
