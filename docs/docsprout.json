@@ -6,6 +6,7 @@
     "repository_url": "https://github.com/ikelaiah/request-fp"
   },
   "theme": {
+    "style_picker": true,
     "accent": "#4338ca",
     "accent_secondary": "#a21caf"
   },

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-28
+
+### Documentation
+
+- Readers can switch between Classic, Paper, E-ink and Glassmorphic in the documentation header. Classic remains the default. The default user agent is now `Request-FP/1.5.3`.
+
 ## [1.5.2] - 2026-12-28
 
 ### Documentation
