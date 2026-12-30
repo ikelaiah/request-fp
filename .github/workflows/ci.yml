@@ -23,13 +23,13 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Install DocSprout 1.21.3
+      - name: Install DocSprout 1.22.0
         shell: bash
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/docsprout"
           "$RUNNER_TEMP/docsprout/bin/python" -m pip install --quiet \
-            "https://github.com/ikelaiah/docsprout/archive/refs/tags/v1.21.3.zip"
+            "https://github.com/ikelaiah/docsprout/archive/refs/tags/v1.22.0.zip"
           echo "$RUNNER_TEMP/docsprout/bin" >> "$GITHUB_PATH"
 
       - name: Validate the site
