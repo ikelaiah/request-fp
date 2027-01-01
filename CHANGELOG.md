@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `THttpSession` automatically pools HTTP/1.1 connections by origin, including
+  verified HTTPS connections. Use `SetPoolSize` to change the default limit
+  of 10 idle origins or disable pooling with zero. `Close` releases sockets
+  while preserving cookies and settings. Session copies have independent pools.
 - Session GET and TryGet accept both headers and query parameters, matching
   the stateless API. Added `Session.TryGetWithParams` and `Response.TryJSON`.
 - A local walkthrough with runnable examples, expected output and a diagram
@@ -35,8 +39,8 @@ All notable changes to this project will be documented in this file.
 
 ### Documentation
 
-- Documented trusted certificate stores and private CAs, and clarified the
-  difference between session state and connection pooling.
+- Documented trusted certificate stores and private CAs, and added a
+  [local demonstration of connection reuse](docs/Request.Session.md#see-reuse-locally).
 
 ## [1.5.3] - 2026-12-28
 

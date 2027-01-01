@@ -15,7 +15,7 @@
 [![Part of FP Toolkit](https://img.shields.io/badge/part%20of-FP%20Toolkit-1D3EC2.svg)](https://ikelaiah.github.io/fp-toolkit/)
 
 Request-FP is a synchronous HTTP client for Free Pascal. Use `Http` for a
-single call or `THttpSession` to share a base URL, headers and cookies.
+single call or `THttpSession` to reuse connections, headers and cookies.
 Both return a `TResponse` record that cleans up automatically.
 
 [First request](docs/getting-started.md) · [Cheat sheet](docs/cheat-sheet.md) · [Sessions](docs/Request.Session.md) · [API reference](docs/Request.md)
@@ -59,7 +59,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Inspect an answer | `r.status_code`, `r.text`, `r.json()` | `R.StatusCode`, `R.Text`, `R.JSON` |
 | Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
 | Verify HTTPS | Enabled by default | Enabled by default |
-| Keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
+| Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
 | Stream to disk | `stream=True` and `iter_content()` | `Http.Download(URL, FilePath)` |
 
 Two defaults matter when porting code. [Python Requests](https://requests.readthedocs.io/en/latest/user/advanced/)
@@ -236,27 +236,32 @@ else
 
 ## Sessions
 
-Add `Request.Session` when calls should share configuration or cookies:
+Use one `THttpSession` for a sequence of calls to a service. HTTP/1.1
+keep-alive is automatic. A second call can use the same TCP connection and
+skip a new TLS handshake.
 
 ```pascal
-uses Request, Request.Session;
+uses SysUtils, Request, Request.Session;
 
 var
   Session: THttpSession;
   Response: TResponse;
 begin
   Session.SetBaseURL('https://api.example.com');
-  Session.SetBearerToken(Token);
+  Session.SetBearerToken(GetEnvironmentVariable('API_TOKEN'));
 
   Response := Session.Get('/profile');
-  if Response.OK then
-    WriteLn(Response.Text);
+  Response.RaiseForStatus;
+  Response := Session.Get('/messages');
+  Response.RaiseForStatus;
+  WriteLn(Response.Text);
 end.
 ```
 
-Sessions initialize and clean themselves up automatically. You do not need to
-call `Session.Init`; call it only when you want to reset an existing session to
-its defaults.
+The [connection pool](docs/Request.Session.md#connection-pooling) keeps one
+idle connection per origin, up to ten by default. Sessions clean themselves
+up automatically. Use `Session.Close` to release sockets early while keeping
+cookies and settings, or `Session.Init` to reset everything.
 
 The base URL works with or without a trailing slash, and paths work with or
 without a leading slash.

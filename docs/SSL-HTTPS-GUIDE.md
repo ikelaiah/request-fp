@@ -5,6 +5,9 @@
 Use an `https://` URL. Request-FP checks the certificate chain and the
 server name before sending HTTP headers or a body. The same checks apply to
 sessions, uploads, downloads, retries and redirect destinations.
+A [pooled connection](Request.Session.md#connection-pooling) keeps its
+verified TLS channel. Call `Session.Close` after a trust store change to
+require fresh handshakes. `Session.SetCABundle` does this automatically.
 
 ```pascal
 Response := Http.Get('https://example.com/');

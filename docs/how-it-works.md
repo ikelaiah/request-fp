@@ -8,8 +8,10 @@ What happens between `Http.Get` and the `TResponse` you get back.
 
 1. **Build.** Headers, query parameters, and the body are prepared. A
    `User-Agent` is added unless you set one.
-2. **Connect.** For HTTPS, [verify the certificate chain and server name](SSL-HTTPS-GUIDE.md#server-identity)
-   before sending any HTTP data. HTTP can use a configured proxy.
+2. **Connect.** A session checks its [pool](Request.Session.md#connection-pooling)
+   for a usable connection to this origin. Every new HTTPS connection
+   [verifies the certificate chain and server name](SSL-HTTPS-GUIDE.md#server-identity)
+   before sending HTTP data. HTTP can use a configured proxy.
 3. **Follow redirects.** HTTPS cannot redirect to HTTP. Cookies are re-matched for each new URL, and
    explicit `Authorization` and `Cookie` headers are stripped on a change of origin.
 4. **Check the body.** A short fixed-length 2xx response is a network

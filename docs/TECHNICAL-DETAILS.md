@@ -28,6 +28,27 @@ common-name fallback and partial-label wildcards. Missing OpenSSL functions
 fail verification. The functions are resolved from the library handles
 already loaded by FPC.
 
+## Session connection lifetime
+
+`THttpSession.AcquireClient` removes an idle client from the pool for the
+duration of a call. `DoRequest` owns it until the response and cookies have
+been processed. On success, `ReturnToPool` clears request state and saves
+the connected client under the final origin. On failure, the caller frees it.
+Closing a session during a progress callback changes the pool generation so
+the active request can finish without putting its socket back.
+
+Two details of FPC's HTTP client matter here.
+
+- Its keep-alive loop can reconnect and repeat a request on an empty
+  response. `TSessionHTTPClient.DoKeepConnectionRequest` makes one exchange
+  per hop, leaving all retry decisions to `RunWithRetries`. This prevents
+  a lost POST response from triggering a second POST.
+- [HTTP/1.1 persistence](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3)
+  requires reading the entire response before reuse. FPC can skip redirect
+  bodies or leave chunk trailers unread. The pool accepts bodyless responses
+  and complete fixed-length bodies. Before reuse, a nonblocking socket check
+  also rejects pending data, errors and peer shutdowns.
+
 ## Windows OpenSSL 3 loading with FPC 3.2.2
 
 FPC 3.2.2's `openssl` unit contains OpenSSL 3-compatible entry points, but
