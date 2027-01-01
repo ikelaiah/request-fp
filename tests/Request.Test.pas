@@ -1614,6 +1614,9 @@ end;
 
 procedure TRequestSimpleTests.Test25_SSLInitialization;
 begin
+  // FPC keeps the first SSL pair it loads. Let Request-FP select Homebrew
+  // or MacPorts OpenSSL before checking the underlying FPC interface.
+  EnsureSSL;
   AssertTrue('OpenSSL should initialize', InitSSLInterface);
   AssertTrue('OpenSSL should report as loaded', IsSSLloaded);
 end;

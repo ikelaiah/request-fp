@@ -29,6 +29,13 @@ type
 
 implementation
 
+const
+  {$IF DEFINED(WINDOWS) OR DEFINED(DARWIN)}
+  UnknownCAError = 'rejected the certificate chain';
+  {$ELSE}
+  UnknownCAError = 'issuer certificate';
+  {$ENDIF}
+
 procedure TTLSVerificationTests.SetUp;
 begin
   inherited SetUp;
@@ -64,7 +71,7 @@ procedure TTLSVerificationTests.SystemRejectsUnknownCA;
 var
   Attempt: TRequestResult;
 begin
-  AssertRejected(URL('DNS') + '/health', 'certificate');
+  AssertRejected(URL('DNS') + '/health', UnknownCAError);
   Attempt := Http.TryGet(URL('DNS') + '/health');
   AssertFalse(Attempt.Success);
   AssertEquals(0, Attempt.Response.StatusCode);
@@ -80,7 +87,7 @@ begin
   AssertEquals(200, Response.StatusCode);
   AssertEquals('ok', Response.Text);
   Http.SetCABundle('');
-  AssertRejected(URL('DNS') + '/health', 'certificate');
+  AssertRejected(URL('DNS') + '/health', UnknownCAError);
 end;
 
 procedure TTLSVerificationTests.HostnameAndIPAddress;
@@ -120,7 +127,7 @@ begin
   Attempt := Session.TryGet(URL('DNS') + '/get');
   AssertFalse(Attempt.Success);
   AssertTrue(Other.TryGet('/health').OK);
-  AssertRejected(URL('DNS') + '/get', 'certificate');
+  AssertRejected(URL('DNS') + '/get', UnknownCAError);
   Other.SetCABundle('');
   AssertFalse(Other.TryGet('/health').Success);
 end;
