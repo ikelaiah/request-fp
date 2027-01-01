@@ -28,6 +28,26 @@ common-name fallback and partial-label wildcards. Missing OpenSSL functions
 fail verification. The functions are resolved from the library handles
 already loaded by FPC.
 
+## Response decoding
+
+`Request.Compression` uses Free Pascal's PasZLib units. No external zlib
+library is needed. `TResponseSink` selects a decoder on the first body write,
+when FPC has parsed the headers. Each retry starts with a fresh decoder.
+
+| Counter | Meaning | Used by |
+| --- | --- | --- |
+| `WireBytes` | Body bytes before content decoding | HTTP length checks and pool reuse |
+| `Buffered.Size` | Body held in memory | `TResponse` and the 64 MiB decoded limit |
+| `Received` | Decoded bytes already sent to a caller's stream | Progress and prevention of partial retries |
+
+The decoder removes [HTTP content codings](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4)
+in reverse order. It checks the [zlib prefix](https://www.rfc-editor.org/rfc/rfc1950.html#section-2.2)
+to handle both wrapped and raw DEFLATE. For [gzip](https://www.rfc-editor.org/rfc/rfc1952.html#section-2.3.1)
+it reads optional fields incrementally, checks the trailer CRC and length,
+and supports consecutive members. The decoder can write to the target
+before the final checksum is available. `Download` commits only after all
+checks succeed. For `GetToStream`, the caller owns any partial output.
+
 ## Session connection lifetime
 
 `THttpSession.AcquireClient` removes an idle client from the pool for the

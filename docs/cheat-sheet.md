@@ -66,6 +66,9 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 
 ## Responses
 
+[Gzip and deflate](Request.md#response-compression) decode automatically.
+To ask for no compression, use `Http.Get(URL, [KV('Accept-Encoding', 'identity')])`.
+
 ```pascal
 WriteLn(Response.StatusCode);
 WriteLn(Response.Text);
@@ -75,7 +78,7 @@ if Response.OK then
   WriteLn('2xx response');
 
 Response.RaiseForStatus;       // raises for non-2xx
-Response.SaveToFile('out.dat'); // exact bytes, binary-safe
+Response.SaveToFile('out.dat'); // decoded body, binary-safe
 Bytes := Response.Bytes;        // TBytes copy of the body
 
 // Parsed JSON is owned by Response; do not free it.
@@ -215,6 +218,7 @@ Session.SetRetry(0, 0);   // per session
 
 ```pascal
 except
+  on E: EContentDecodingError do ... // bad encoding or size limit
   on E: ECertificateError do ...  // certificate, hostname or CA file
   on E: ETimeoutError do ...  // connect or I/O timeout
   on E: ENetworkError do ...  // other transport failure

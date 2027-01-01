@@ -126,13 +126,15 @@ response's JSON tree. Copy any values you need before reassigning `Response`.
 
 ## Using your own service
 
-Add `src` to your project or copy `Request.pas`, `Request.TLS.pas` and,
-for sessions, `Request.Session.pas`. Switch to the service's HTTPS URL.
+Add `src` to your project or copy `Request.pas`, `Request.TLS.pas` and
+`Request.Compression.pas`. Include `Request.Session.pas` for sessions.
+Switch to the service's HTTPS URL.
 Request-FP verifies the certificate and hostname automatically. See
 [HTTPS setup](SSL-HTTPS-GUIDE.md) for platform requirements and private CAs.
 
 ## Next steps
 
 - Browse the [cheat sheet](cheat-sheet.md).
+- Try [gzip and deflate with the local server](Request.md#response-compression).
 - Download large files: [Downloads and streaming](Request.md#downloads-and-streaming).
 - Run the examples: `bash ./build-examples.sh`, then look in `example-bin/`.
