@@ -48,6 +48,19 @@ and supports consecutive members. The decoder can write to the target
 before the final checksum is available. `Download` commits only after all
 checks succeed. For `GetToStream`, the caller owns any partial output.
 
+## Character decoding
+
+`TResponse` keeps the body bytes after decompression. Only the text and
+JSON accessors need a [character encoding](Request.md#response-text).
+`Request.Encoding` checks Unicode signatures and the HTTP charset, then
+uses the body and media type for unlabelled text. Single-byte conversions
+use Free Pascal's bundled character maps so the machine's default code
+page does not decide how to interpret a response.
+
+Changing the encoding, headers or body clears the cached text and parsed
+JSON. Response copies can share the immutable strings. Each copy owns its
+own JSON tree and can change its encoding independently.
+
 ## Session connection lifetime
 
 `THttpSession.AcquireClient` removes an idle client from the pool for the

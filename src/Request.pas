@@ -55,15 +55,24 @@ type
   private
     FContent: string;
     FHeaders: string;
+    FEncoding, FText: string;
+    FUnsupportedCoding: Boolean;
     FJSON: TJSONData;
+    procedure ResetDecoding;
+    function GetEncoding: string;
+    procedure SetEncoding(const Value: string);
+    function GetText: string;
     function GetOK: Boolean;
     
     function GetJSON: TJSONData;
   public
     StatusCode: Integer;
     
-    { Body after HTTP gzip or deflate decoding. Headers remain as sent. }
-    property Text: string read FContent;
+    { Source charset for Text and JSON. Assign '' to detect it again.
+      Changing it invalidates any borrowed JSON value. }
+    property Encoding: string read GetEncoding write SetEncoding;
+    { Decoded UTF-8 text. Use Bytes for the original body after decompression. }
+    property Text: string read GetText;
     { Parsed on first access. Empty bodies return nil. Parse failures raise
       ERequestError. The response owns the value and all its children. }
     property JSON: TJSONData read GetJSON;
@@ -602,7 +611,7 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, Request.TLS, Request.Compression;
+  ssockets, DateUtils, base64, Request.TLS, Request.Compression, Request.Encoding;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -635,31 +644,28 @@ var
   GDarwinCryptoLib: string = '';
   {$ENDIF}
 
-function ReadStreamAsUTF8String(AStream: TStream): string;
+function ReadBodyBytes(AStream: TStream): string;
 var
-  Raw: RawByteString;
   Len: SizeInt;
 begin
   Len := AStream.Size;
-  SetLength(Raw, Len);
+  SetLength(Result, Len);
   if Len > 0 then
   begin
     AStream.Position := 0;
-    AStream.ReadBuffer(Pointer(Raw)^, Len);
+    AStream.ReadBuffer(Result[1], Len);
   end;
-  // Mark bytes as UTF-8 without conversion
-  SetCodePage(Raw, CP_UTF8, False);
-  Result := string(Raw);
 end;
   
 function EncodeURIComponent(const S: string): string;
 var
-  Bytes: RawByteString;
+  Bytes: UTF8String;
   I: SizeInt;
   B: Byte;
 begin
-  // Convert to UTF-8 bytes explicitly
-  Bytes := UTF8Encode(S);
+  // Keep UTF-8 input intact. UTF8Encode would round-trip it through the
+  // system Unicode manager, which can interpret each byte as a character.
+  Bytes := S;
   Result := '';
   for I := 1 to Length(Bytes) do
   begin
@@ -916,6 +922,7 @@ begin
   // Called automatically when a TResponse is created
   Response.FContent := '';
   Response.FHeaders := '';
+  Response.FUnsupportedCoding := False;
   Response.FJSON := nil;  // Will be created on-demand in GetJSON
   Response.StatusCode := 0;
 end;
@@ -940,6 +947,9 @@ begin
     Dest.FJSON.Free;
   Dest.FContent := Source.FContent;
   Dest.FHeaders := Source.FHeaders;
+  Dest.FEncoding := Source.FEncoding;
+  Dest.FText := Source.FText;
+  Dest.FUnsupportedCoding := Source.FUnsupportedCoding;
   Dest.StatusCode := Source.StatusCode;
   Dest.FJSON := nil; // Prevent double-free
 end;
@@ -949,25 +959,135 @@ begin
   Result := IsSuccessStatus;
 end;
 
+procedure TResponse.ResetDecoding;
+begin
+  FEncoding := '';
+  FText := '';
+  FreeAndNil(FJSON);
+end;
+
 procedure TResponse.SetContent(const AContent: string; AJSON: TJSONData = nil);
 begin
-  if Assigned(FJSON) then
-    FreeAndNil(FJSON);
+  ResetDecoding;
+  FUnsupportedCoding := False;
   FContent := AContent;
-  if Assigned(AJSON) then
-    FJSON := AJSON
-  else
-    FJSON := nil;
+  FJSON := AJSON;
+end;
+
+function TResponse.GetEncoding: string;
+begin
+  if (FEncoding = '') and (FText = '') and not FUnsupportedCoding then
+    FEncoding := DetectEncoding(FContent, HeaderValue('Content-Type'), FText);
+  Result := FEncoding;
+end;
+
+procedure TResponse.SetEncoding(const Value: string);
+var
+  Name: string;
+begin
+  Name := NormalizeEncoding(Value);
+  if (Value <> '') and (Name = '') then
+    raise ERequestError.CreateFmt('Unsupported response encoding: %s', [Value]);
+  ResetDecoding;
+  FEncoding := Name;
+end;
+
+function TResponse.GetText: string;
+var
+  Name: string;
+begin
+  if (FText = '') and (FContent <> '') then
+  begin
+    Name := GetEncoding;
+    if FText = '' then FText := DecodeText(FContent, Name);
+  end;
+  Result := FText;
+end;
+
+{ FPC 3.2's scanner can convert a single \u escape through the system code
+  page or truncate two adjacent escapes to four bytes. Expand non-ASCII
+  BMP characters only. Leave syntax, surrogate pairs and validation to FPC. }
+function PrepareJSON(const Body: string): string;
+var
+  I, N: SizeInt;
+  Code: Word;
+  Encoded: RawByteString;
+begin
+  if Pos('\u', Body) = 0 then Exit(Body);
+  SetLength(Result, Length(Body));
+  I := 1;
+  N := 0;
+  while I <= Length(Body) do
+  begin
+    if (Body[I] = '\') and (I < Length(Body)) then
+    begin
+      if (Body[I+1] = 'u') and (Length(Body) - I >= 5) and
+         (HexToBin(@Body[I+2], PChar(@Code), 2) = 2) then
+      begin
+        Code := BEtoN(Code);
+        if (Code >= $80) and ((Code < $D800) or (Code > $DFFF)) then
+        begin
+          Encoded := UTF8Encode(UnicodeString(WideChar(Code)));
+          Move(Encoded[1], Result[N+1], Length(Encoded));
+          Inc(N, Length(Encoded));
+          Inc(I, 6);
+          Continue;
+        end;
+      end;
+      // Consume the escape together so a literal \\ never starts a \u.
+      Inc(N);
+      Result[N] := Body[I];
+      Inc(I);
+    end;
+    Inc(N);
+    Result[N] := Body[I];
+    Inc(I);
+  end;
+  SetLength(Result, N);
+end;
+
+type
+  { With joUTF8 the scanner already returns UTF-8. The FPC 3.2 reader can
+    convert those bytes again through a lossy system string manager.
+    Preserve the scanner's bytes for both keys and values. }
+  TResponseJSONParser = class(TJSONParser)
+  private
+    function UTF8Token: TJSONStringType;
+  protected
+    procedure KeyValue(const AKey: TJSONStringType); override;
+    procedure StringValue(const AValue: TJSONStringType); override;
+  end;
+
+function TResponseJSONParser.UTF8Token: TJSONStringType;
+var
+  Token: RawByteString;
+begin
+  Token := CurrentTokenString;
+  SetCodePage(Token, CP_UTF8, False);
+  Result := Token;
+end;
+
+procedure TResponseJSONParser.KeyValue(const AKey: TJSONStringType);
+begin
+  inherited KeyValue(UTF8Token);
+end;
+
+procedure TResponseJSONParser.StringValue(const AValue: TJSONStringType);
+begin
+  inherited StringValue(UTF8Token);
 end;
 
 function TResponse.GetJSON: TJSONData;
 var
   Parser: TJSONParser;
+  Body: string;
 begin
-  if not Assigned(FJSON) and (FContent <> '') then
+  if not Assigned(FJSON) then
   begin
+    Body := GetText;
+    if Body = '' then Exit(nil);
     try
-      Parser := TJSONParser.Create(FContent, [joUTF8]);
+      Parser := TResponseJSONParser.Create(PrepareJSON(Body), [joUTF8]);
       try
         FJSON := Parser.Parse;
       finally
@@ -1079,6 +1199,7 @@ end;
 
 procedure TResponse.SetHeadersText(const AHeaders: string);
 begin
+  ResetDecoding;
   FHeaders := AHeaders;
 end;
 
@@ -1340,6 +1461,7 @@ type
     FTarget: TStream;
     FBuffered: TMemoryStream;
     FDecoder: TContentDecoder;
+    FUnsupportedCoding: Boolean;
     FWireBytes: Int64;
     FReceived: Int64;
     FTotal: Int64;
@@ -1392,7 +1514,8 @@ begin
   // Headers are available only once the HTTP client starts writing a body.
   if FWireBytes = 0 then
   begin
-    FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders, @WriteDecoded);
+    FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders,
+      @WriteDecoded, FUnsupportedCoding);
     if Assigned(FDecoder) then
       FTotal := -1
     else
@@ -1439,6 +1562,7 @@ end;
 procedure TResponseSink.Reset;
 begin
   FreeAndNil(FDecoder);
+  FUnsupportedCoding := False;
   FBuffered.Clear;
   FWireBytes := 0;
   FReceived := 0;
@@ -1540,7 +1664,8 @@ begin
     if Result.OK then
       CheckResponseLength(Client, Method, Sink.WireBytes);
     Sink.Finish;
-    Result.SetContent(ReadStreamAsUTF8String(Sink.Buffered));
+    Result.SetContent(ReadBodyBytes(Sink.Buffered));
+    Result.FUnsupportedCoding := Sink.FUnsupportedCoding;
   except
     on E: ERequestError do
       raise;

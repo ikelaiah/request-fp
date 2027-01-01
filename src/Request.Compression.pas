@@ -36,7 +36,9 @@ type
     procedure Fail(const Detail: string);
   public
     { Returns nil for an identity response or an unsupported coding chain. }
-    class function ForHeaders(Headers: TStrings; Output: TWriteBody): TContentDecoder; static;
+    class function ForHeaders(Headers: TStrings; Output: TWriteBody): TContentDecoder; static; overload;
+    class function ForHeaders(Headers: TStrings; Output: TWriteBody;
+      out Unsupported: Boolean): TContentDecoder; static; overload;
     destructor Destroy; override;
     procedure Write(const Buffer; Count: LongInt);
     procedure Finish;
@@ -46,6 +48,14 @@ implementation
 
 class function TContentDecoder.ForHeaders(Headers: TStrings;
   Output: TWriteBody): TContentDecoder;
+var
+  Unsupported: Boolean;
+begin
+  Result := ForHeaders(Headers, Output, Unsupported);
+end;
+
+class function TContentDecoder.ForHeaders(Headers: TStrings;
+  Output: TWriteBody; out Unsupported: Boolean): TContentDecoder;
 const
   MaxLayers = 5;
 var
@@ -54,6 +64,7 @@ var
   Decoder: TContentDecoder;
 begin
   Result := nil;
+  Unsupported := False;
   Layers := 0;
   try
     // Prepend in header order so the last encoding is removed first.
@@ -67,6 +78,7 @@ begin
           if (Coding <> 'gzip') and (Coding <> 'x-gzip') and (Coding <> 'deflate') then
           begin
             // Preserve the entire original representation for other codecs.
+            Unsupported := True;
             FreeAndNil(Result);
             Exit;
           end;

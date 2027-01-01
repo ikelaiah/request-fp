@@ -16,8 +16,9 @@
 
 Request-FP is a synchronous HTTP client for Free Pascal. Use `Http` for a
 single call or `THttpSession` to reuse connections, headers and cookies.
-Both [decode gzip and deflate](docs/Request.md#response-compression)
-automatically and return a `TResponse` record that cleans up after itself.
+Both [decompress responses](docs/Request.md#response-compression) and
+[detect text encodings](docs/Request.md#response-text) automatically.
+The returned `TResponse` record cleans up after itself.
 
 [First request](docs/getting-started.md) · [Cheat sheet](docs/cheat-sheet.md) · [Sessions](docs/Request.Session.md) · [API reference](docs/Request.md)
 
@@ -58,6 +59,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Search | `requests.get(url, params={'q': term})` | `Http.GetWithParams(URL, [KV('q', Term)])` |
 | Send JSON | `requests.post(url, json=data)` | `Http.PostJSON(URL, Data)` |
 | Inspect an answer | `r.status_code`, `r.text`, `r.json()` | `R.StatusCode`, `R.Text`, `R.JSON` |
+| Check or override the charset | `r.encoding = 'windows-1252'` | `R.Encoding := 'windows-1252'` |
 | Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
 | Verify HTTPS | Enabled by default | Enabled by default |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
@@ -150,7 +152,21 @@ if Response.TryJSON(Data) then
 `TryJSON` returns false for empty or unparseable bodies. Use `Response.JSON`
 when a parse failure should raise `ERequestError`. Both access the same
 lazy value. The response owns it, so do not free it or keep it after
-reassigning the response.
+reassigning the response or changing its encoding.
+
+### Reading text
+
+`Response.Text` gives you UTF-8 text. For example, the word `café` takes
+four bytes in Latin-1 and five in UTF-8.
+
+```pascal
+WriteLn(Response.Encoding);  // iso-8859-1
+WriteLn(Response.Text);      // café
+```
+
+If a server gives the wrong charset, [override it](docs/Request.md#response-text)
+before reading text or JSON. `Response.Bytes` and file downloads preserve the
+body bytes after decompression.
 
 ### Multipart file upload
 
@@ -283,8 +299,9 @@ complete API.
 
 ## Installation
 
-1. Clone this repository or copy `Request.pas`, `Request.TLS.pas` and
-   `Request.Compression.pas` from `src`. Add `Request.Session.pas` for sessions.
+1. Clone this repository or copy `Request.pas`, `Request.TLS.pas`,
+   `Request.Compression.pas` and `Request.Encoding.pas` from `src`.
+   Add `Request.Session.pas` for sessions.
 2. Add the `src` directory to the project's unit search path.
 3. Add `Request` to your `uses` clause.
 
@@ -327,6 +344,7 @@ Http.SetRetry(2, 250)   // default; SetRetry(0, 0) disables
 
 // Response
 Response.StatusCode
+Response.Encoding
 Response.Text
 Response.Bytes
 Response.JSON
