@@ -3,7 +3,7 @@
 ## Server identity
 
 Use an `https://` URL. Request-FP checks the certificate chain and the
-server name before sending HTTP headers or a body. The same checks apply to
+server name before sending application headers or a body. The same checks apply to
 sessions, uploads, downloads, retries and redirect destinations.
 A [pooled connection](Request.Session.md#connection-pooling) keeps its
 verified TLS channel. Call `Session.Close` after a trust store change to
@@ -30,6 +30,19 @@ Plain `http://` remains available for local tests and services that require
 it. Start with HTTPS for sensitive requests. An HTTP redirect to HTTPS
 cannot protect the initial request. Request-FP refuses a redirect from
 HTTPS back to HTTP.
+
+## HTTPS through an HTTP proxy
+
+[SetProxy](Request.md#proxy) asks the proxy to open a TCP tunnel to the
+destination. The TLS handshake inside that tunnel uses the hostname from
+the requested URL. The usual system trust store or your configured PEM
+bundle applies. No extra CA is needed for a pass-through proxy.
+
+If your organization inspects TLS traffic, confirm its CA with your
+administrator. Trusting that CA allows the inspector to read HTTPS
+traffic. A certificate must still identify the destination host.
+For a 407 response, check the proxy credentials before changing any
+certificate settings.
 
 ## Private certificate authorities
 

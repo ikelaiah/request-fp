@@ -11,7 +11,8 @@ What happens between `Http.Get` and the `TResponse` you get back.
 2. **Connect.** A session checks its [pool](Request.Session.md#connection-pooling)
    for a usable connection to this origin. Every new HTTPS connection
    [verifies the certificate chain and server name](SSL-HTTPS-GUIDE.md#server-identity)
-   before sending HTTP data. HTTP can use a configured proxy.
+   before sending the application request. A configured [HTTP proxy](#https-tunnels)
+   opens a tunnel first for HTTPS.
 3. **Follow redirects.** Each [followed hop](Request.md#redirects) enters
    `Response.History`. HTTPS cannot redirect to HTTP. Cookies are matched
    for each URL, and a change of origin drops explicit `Authorization` and
@@ -28,6 +29,28 @@ What happens between `Http.Get` and the `TResponse` you get back.
 
 Records with management operators free everything automatically: there is
 no client object to free, and `Response.JSON` is owned by the response.
+
+## HTTPS tunnels
+
+For `https://api.example.com/health`, the proxy needs the destination host
+and port. The request path, API credentials and body travel inside TLS.
+
+```text
+Request-FP                   HTTP proxy           api.example.com
+    │                             │                       │
+    │ CONNECT api.example.com:443 │                       │
+    │────────────────────────────►│──── open TCP ────────►│
+    │◄──────── 200 OK ────────────│                       │
+    │                             │                       │
+    │◄────────── TLS handshake and verification ─────────►│
+    │───── encrypted GET /health ────────────────────────►│
+    │◄───────────────────────────── encrypted response ───│
+```
+
+The optional proxy credentials go on CONNECT, before the tunnel is
+encrypted. A proxy refusal ends the request. A successful CONNECT
+is separate from the destination's HTTP response and redirect history.
+Try the [loopback example](Request.md#try-a-tunnel-locally).
 
 ## Retries
 

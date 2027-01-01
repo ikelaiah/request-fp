@@ -111,7 +111,8 @@ Http.PutJSON(URL, '{"a":1}');              // also PatchJSON
 Values := Response.HeaderValues('Set-Cookie'); // every value
 Names := Response.HeaderNames;
 Http.SetConnectTimeout(5000);
-Http.SetProxy('proxy.local', 3128);        // http:// only; ('', 0) removes
+Http.SetProxy('proxy.local', 3128);        // HTTP forwarding and HTTPS CONNECT
+Http.SetProxy('', 0);                      // remove the proxy
 ```
 
 ## Streaming responses
@@ -203,7 +204,7 @@ begin
   // Optional private CA instead of the system roots
   Session.SetCABundle('company-roots.pem');
   Session.SetCABundle('');  // restore system trust
-  // Session.SetProxy('proxy.local', 3128); // http:// only
+  // Session.SetProxy('proxy.local', 3128); // HTTP and HTTPS
   Session.SetPoolSize(4); // optional, default 10 idle origins, 0 disables reuse
 
   Response := Session.Get('/profile');

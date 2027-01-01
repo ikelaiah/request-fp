@@ -289,7 +289,7 @@ type
     property MaxRedirects: Byte read FMaxRedirects;
     { Connect timeout in milliseconds (default 3000; 0 = system default). }
     procedure SetConnectTimeout(Timeout: Integer);
-    { HTTP proxy for http:// requests; see THttp.SetProxy. SetProxy('', 0)
+    { HTTP proxy for HTTP and HTTPS. See THttp.SetProxy. SetProxy('', 0)
       removes it. }
     procedure SetProxy(const Host: string; Port: Integer;
       const UserName: string = ''; const Password: string = '');
@@ -1593,6 +1593,7 @@ end;
 procedure THttpSession.SetProxy(const Host: string; Port: Integer;
   const UserName: string; const Password: string);
 begin
+  ValidateProxy(Host, Port);
   Close;
   FProxyHost := Host;
   FProxyPort := Port;

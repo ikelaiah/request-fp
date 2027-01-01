@@ -1437,11 +1437,14 @@ begin
       on E: ERequestError do
         Msg := E.Message;
     end;
-    AssertTrue('HTTPS through a proxy is refused clearly: ' + Msg,
-      Pos('HTTPS through a proxy is not supported', Msg) > 0);
+    AssertTrue('CONNECT must use the default HTTPS port: ' + Msg,
+      Pos('CONNECT', Msg) > 0);
+    AssertTrue('Proxy rejection includes the HTTP status', Pos('403', Msg) > 0);
 
     Res := Http.TryGet('https://example.invalid/');
     AssertFalse('TryGet reports it', Res.Success);
+    AssertEquals(0, Res.Response.StatusCode);
+    AssertTrue(Pos('403', Res.Error) > 0);
   finally
     Http.SetProxy('', 0);
   end;

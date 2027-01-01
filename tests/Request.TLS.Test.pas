@@ -26,6 +26,12 @@ type
     procedure RedirectsVerifyEachServer;
     procedure StreamingFailureKeepsDestination;
     procedure SessionReusesVerifiedConnection;
+    procedure ProxyConnect;
+    procedure ProxyAuthentication;
+    procedure ProxyTrust;
+    procedure ProxyRedirectsAndReuse;
+    procedure ProxyRejectsInvalidResponses;
+    procedure ProxySettingsAndAuthority;
   end;
 
 implementation
@@ -185,6 +191,166 @@ begin
   AssertEquals(ID, Session.Get('/health').HeaderValue('X-Fixture-Connection'));
   Session.SetCABundle('');
   AssertFalse('Changing trust invalidates live connections', Session.TryGet('/health').Success);
+end;
+
+function ProxyPort(const Name: string = 'PROXY'): Integer;
+begin
+  Result := StrToInt(GetEnvironmentVariable('REQUEST_FP_TEST_' + Name));
+end;
+
+procedure TTLSVerificationTests.ProxyConnect;
+var
+  R: TResponse;
+  Origin: string;
+begin
+  Http.SetCABundle(FRoot);
+  Http.SetProxy('127.0.0.1', ProxyPort);
+  try
+    // Only the fixture proxy knows how to reach this host.
+    Origin := URL('DNS', 'origin.invalid');
+    R := Http.Get(Origin + '/proxy-echo?x=a%2Fb');
+    AssertEquals(200, R.StatusCode);
+    AssertEquals('origin.invalid', R.HeaderValue('X-Fixture-SNI'));
+    AssertEquals('', R.HeaderValue('X-Proxy-Only'));
+    AssertEquals('/proxy-echo?x=a%2Fb', R.JSON.GetPath('target').AsString);
+    AssertEquals(Copy(Origin, 9, MaxInt), R.JSON.GetPath('host').AsString);
+    AssertEquals('', R.JSON.GetPath('proxy_authorization').AsString);
+    R := Http.Get(URL('IP', '127.0.0.1') + '/health');
+    AssertEquals('ok', R.Text);
+    AssertEquals('', R.HeaderValue('X-Fixture-SNI'));
+    R := Http.Get(URL('IP', '[::1]') + '/proxy-echo');
+    AssertEquals('[::1]:' + GetEnvironmentVariable('REQUEST_FP_TEST_TLS_IP'),
+      R.JSON.GetPath('host').AsString);
+    AssertEquals('', R.HeaderValue('X-Fixture-SNI'));
+  finally
+    Http.SetProxy('', 0);
+  end;
+end;
+
+procedure TTLSVerificationTests.ProxyAuthentication;
+var
+  S: THttpSession;
+  R: TResponse;
+  Attempt: TRequestResult;
+begin
+  S.SetCABundle(FRoot);
+  S.SetBaseURL(URL('DNS'));
+  S.SetProxy('127.0.0.1', ProxyPort('AUTH_PROXY'), 'proxyuser', 'wrong');
+  Attempt := S.TryGet('/health');
+  AssertFalse(Attempt.Success);
+  AssertEquals(0, Attempt.Response.StatusCode);
+  AssertTrue(Attempt.Error, Pos('407', Attempt.Error) > 0);
+  AssertEquals(0, Pos('wrong', Attempt.Error));
+  AssertEquals(0, Pos('private', Attempt.Error));
+  S.SetProxy('127.0.0.1', ProxyPort('AUTH_PROXY'), 'proxyuser', 'proxypass');
+  S.SetHeader('Authorization', 'Bearer origin-only');
+  S.SetHeader('Proxy-Authorization', 'must not reach the origin');
+  S.SetCookie('session', 'origin-only');
+  R := S.Post('/post', 'payload');
+  AssertEquals('payload', R.JSON.GetPath('data').AsString);
+  AssertEquals('Bearer origin-only', R.JSON.GetPath('headers.Authorization').AsString);
+  AssertEquals('session=origin-only', R.JSON.GetPath('headers.Cookie').AsString);
+  AssertTrue(R.JSON.FindPath('headers.Proxy-Authorization') = nil);
+  AssertEquals('', S.Get('/proxy-echo').JSON.GetPath('proxy_authorization').AsString);
+  S.SetProxy('127.0.0.1', ProxyPort('AUTH_PROXY'));
+  AssertFalse('New credentials require a new tunnel', S.TryGet('/health').Success);
+  S.SetProxy('', 0);
+  AssertEquals('', S.Get('/proxy-echo').JSON.GetPath('proxy_authorization').AsString);
+end;
+
+procedure TTLSVerificationTests.ProxyTrust;
+begin
+  Http.SetProxy('127.0.0.1', ProxyPort);
+  try
+    AssertRejected(URL('DNS') + '/get', UnknownCAError);
+    Http.SetCABundle(FRoot);
+    AssertRejected(URL('WRONG') + '/get', 'does not match');
+    AssertRejected(URL('DNS', '127.0.0.1') + '/get', 'does not match');
+  finally
+    Http.SetProxy('', 0);
+  end;
+end;
+
+procedure TTLSVerificationTests.ProxyRedirectsAndReuse;
+var
+  S: THttpSession;
+  R: TResponse;
+  ID: string;
+  Attempt: TRequestResult;
+begin
+  S.SetProxy('127.0.0.1', ProxyPort);
+  S.SetCABundle(FRoot);
+  S.SetBaseURL(URL('DNS', 'origin.invalid'));
+  R := S.GetWithParams('http://start.invalid/redirect-to',
+    [KV('url', URL('DNS', 'origin.invalid') + '/health')]);
+  AssertEquals(1, Length(R.History));
+  AssertEquals('ok', R.Text);
+  ID := R.HeaderValue('X-Fixture-Connection');
+  AssertTrue(ID <> '');
+  AssertEquals(ID, S.Get('/gzip').HeaderValue('X-Fixture-Connection'));
+  R := S.GetWithParams('/redirect-to', [KV('url', URL('DNS') + '/health')]);
+  AssertTrue('New host requires a new tunnel', ID <> R.HeaderValue('X-Fixture-Connection'));
+  AssertEquals('localhost', R.HeaderValue('X-Fixture-SNI'));
+  Attempt := S.TryGetWithParams('/redirect-to', [KV('url', URL('WRONG') + '/get')]);
+  AssertFalse(Attempt.Success);
+  AssertTrue(Attempt.Error, Pos('does not match', Attempt.Error) > 0);
+  Attempt := S.TryGetWithParams('/redirect-to', [KV('url', 'http://start.invalid/get')]);
+  AssertFalse(Attempt.Success);
+  AssertTrue(Attempt.Error, Pos('Refusing redirect', Attempt.Error) > 0);
+end;
+
+procedure TTLSVerificationTests.ProxyRejectsInvalidResponses;
+var
+  S: THttpSession;
+
+  procedure Reject(const Host, Detail: string);
+  begin
+    try
+      S.Get('https://' + Host + '.invalid/get');
+      Fail('Expected rejected proxy response for ' + Host);
+    except
+      on E: EProxyError do AssertTrue(Host + ' returned ' + E.Message,
+        (Pos('CONNECT', E.Message) > 0) and (Pos(Detail, E.Message) > 0));
+    end;
+  end;
+
+begin
+  S.SetProxy('127.0.0.1', ProxyPort);
+  S.SetRetry(0, 0);
+  Reject('malformed', 'status');
+  Reject('oversized', '32 KiB');
+  Reject('truncated', 'Incomplete');
+  Reject('bad-header', 'Invalid proxy CONNECT header');
+end;
+
+procedure TTLSVerificationTests.ProxySettingsAndAuthority;
+var
+  S: THttpSession;
+  Attempt: TRequestResult;
+begin
+  S.SetProxy('127.0.0.1', ProxyPort);
+  S.SetCABundle(FRoot);
+  S.SetPoolSize(0);
+  try
+    S.SetProxy('127.0.0.1', 0);
+    Fail('Port zero must not silently bypass the proxy');
+  except
+    on E: EProxyError do AssertTrue(Pos('port', E.Message) > 0);
+  end;
+  AssertEquals('Invalid settings preserve the previous proxy', 'ok',
+    S.Get(URL('DNS', 'origin.invalid') + '/health').Text);
+  Attempt := S.TryGet('https://bad host.invalid/get');
+  AssertFalse(Attempt.Success);
+  AssertTrue(Attempt.Error, Pos('Invalid host', Attempt.Error) > 0);
+  Attempt := S.TryGet('https://bad' + #13#10 + 'Header.invalid/get');
+  AssertFalse(Attempt.Success);
+  AssertTrue(Attempt.Error, Pos('Invalid host', Attempt.Error) > 0);
+  try
+    Http.SetProxy('127.0.0.1', 65536);
+    Fail('Out-of-range ports must not wrap');
+  except
+    on E: EProxyError do AssertTrue(Pos('port', E.Message) > 0);
+  end;
 end;
 
 initialization
