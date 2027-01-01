@@ -10,6 +10,9 @@ function TestFailureURL: string;
 { Host and port of the local test server; False when tests use another server. }
 function LocalFixtureHostPort(out Host: string; out Port: Integer): Boolean;
 
+{ Includes both the legacy fixed name and unique per-download files. }
+function HasPartialDownload(const Path: string): Boolean;
+
 implementation
 
 uses
@@ -55,6 +58,16 @@ begin
   Host := '127.0.0.1';
   P := Length('http://127.0.0.1:') + 1;
   Result := TryStrToInt(Copy(Base, P, MaxInt), Port);
+end;
+
+function HasPartialDownload(const Path: string): Boolean;
+var
+  Search: TSearchRec;
+begin
+  if FileExists(Path + '.part') then
+    Exit(True);
+  Result := FindFirst(Path + '.*.part', faAnyFile, Search) = 0;
+  FindClose(Search);
 end;
 
 end.

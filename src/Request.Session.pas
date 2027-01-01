@@ -93,7 +93,7 @@ type
 
   { THttpSession }
   {
-    @description HTTP session with connection reuse, shared headers, and cookies.
+    @description HTTP session with a reusable client, shared headers, and cookies.
 
     @usage Use for multiple requests that share a base URL, headers, or cookies.
            Every method returns the response for any HTTP status and raises
@@ -119,6 +119,7 @@ type
     FHeaders: TSimpleMap;
     FCookies: TCookieJar;
     FBaseURL: string;
+    FCABundle: string;
     FUserAgent: string;
     FTimeout: Integer;
     FRetryCount: Integer;
@@ -160,6 +161,8 @@ type
     function Get(const URL: string): TResponse; overload;
     { GET with extra headers for this request only }
     function Get(const URL: string; const Headers: array of TKeyValue): TResponse; overload;
+    { Like Http.Get, headers come first and query parameters second. }
+    function Get(const URL: string; const Headers, Params: array of TKeyValue): TResponse; overload;
     { GET with URL-encoded query parameters }
     function GetWithParams(const URL: string; const Params: array of TKeyValue): TResponse;
     { Performs a HTTP POST request }
@@ -193,8 +196,11 @@ type
       const ContentType: string; const Headers: array of TKeyValue;
       const Params: array of TKeyValue): TResponse;
 
-    { Exception-free variants. Success is False only for transport failures. }
-    function TryGet(const URL: string): TRequestResult;
+    { Exception-free variants. Success means a response was received. }
+    function TryGet(const URL: string): TRequestResult; overload;
+    function TryGet(const URL: string; const Headers: array of TKeyValue): TRequestResult; overload;
+    function TryGet(const URL: string; const Headers, Params: array of TKeyValue): TRequestResult; overload;
+    function TryGetWithParams(const URL: string; const Params: array of TKeyValue): TRequestResult;
     function TryPost(const URL: string; const Body: string = '';
       const ContentType: string = 'application/x-www-form-urlencoded'): TRequestResult;
     function TryPostJSON(const URL: string; const JSON: string): TRequestResult;
@@ -239,6 +245,8 @@ type
     procedure SetUserAgent(const UserAgent: string);
     { Sets the timeout in milliseconds }
     procedure SetTimeout(Timeout: Integer);
+    { Trust a PEM CA file for this session. Empty restores system trust. }
+    procedure SetCABundle(const FilePath: string);
     { Retries for this session; same rules as THttp.SetRetry (default 2
       retries, 250 ms first delay). SetRetry(0, 0) disables. }
     procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
@@ -265,33 +273,40 @@ type
 implementation
 
 uses
-  DateUtils, URIParser;
+  DateUtils, URIParser, Request.TLS;
 
 type
   PCookieJar = ^TCookieJar;
 
-  { FPC client that skips the empty "Cookie:" header it would otherwise send
-    when its own cookie list is empty. The session manages cookies itself. }
-  TSessionHTTPClient = class(TFPHTTPClient)
-  protected
-    function AllowHeader(var AHeader: string): Boolean; override;
-  end;
-
-  { Keeps session cookies correct across redirects: applies Set-Cookie from
-    each redirect response and sends the cookies that match the next URL.
-    Global cookies (SetCookie) are not sent when a redirect leaves the host. }
-  TRedirectCookieHandler = class
-  public
-    Cookies: PCookieJar;
-    { The URL being requested; updated on every redirect. }
-    CurrentURL: string;
+  { The session owns the cookie jar. Each HTTPMethod call starts a new
+    attempt, including retries after a redirect. }
+  TSessionHTTPClient = class(TRequestHTTPClient)
+  private
+    FInitialURL: string;
     procedure HandleRedirect(Sender: TObject; const ASrc: string;
       var ADest: string);
+  protected
+    function AllowHeader(var AHeader: string): Boolean; override;
+  public
+    CookieJar: PCookieJar;
+    CurrentURL: string;
+    procedure HTTPMethod(const AMethod, AURL: string; Stream: TStream;
+      const AllowedResponseCodes: array of Integer); override;
   end;
 
 procedure ApplySetCookieHeaders(var Cookies: TCookieJar; Headers: TStrings;
   const URL: string); forward;
 
+procedure TSessionHTTPClient.HTTPMethod(const AMethod, AURL: string;
+  Stream: TStream; const AllowedResponseCodes: array of Integer);
+begin
+  FInitialURL := AURL;
+  CurrentURL := AURL;
+  OnRedirect := @HandleRedirect;
+  inherited HTTPMethod(AMethod, AURL, Stream, AllowedResponseCodes);
+end;
+
+{ Suppress the empty Cookie header FPC emits for an empty list. }
 function TSessionHTTPClient.AllowHeader(var AHeader: string): Boolean;
 var
   P: Integer;
@@ -303,31 +318,28 @@ begin
   Result := inherited AllowHeader(AHeader);
 end;
 
-procedure TRedirectCookieHandler.HandleRedirect(Sender: TObject;
+procedure TSessionHTTPClient.HandleRedirect(Sender: TObject;
   const ASrc: string; var ADest: string);
 var
-  Client: TFPHTTPClient;
   NextURL, CookieStr: string;
   Idx: Integer;
 begin
-  Client := TFPHTTPClient(Sender);
-  ApplySetCookieHeaders(Cookies^, Client.ResponseHeaders, ASrc);
-  DropAuthOnHostChange(Client, ASrc, ADest);
-  // FPC would resend only the redirect response's cookies; send ours instead.
-  Client.Cookies.Clear;
-
-  Idx := Client.RequestHeaders.IndexOfName('Cookie');
-  if Idx >= 0 then
-    Client.RequestHeaders.Delete(Idx);
-
+  ApplySetCookieHeaders(CookieJar^, ResponseHeaders, ASrc);
   NextURL := ADest;
   if not IsAbsoluteURI(NextURL) then
     ResolveRelativeURI(ASrc, ADest, NextURL);
+  DropAuthOnHostChange(Self, ASrc, NextURL);
+  // FPC would resend only the redirect response's cookies; send ours instead.
+  Cookies.Clear;
+
+  Idx := RequestHeaders.IndexOfName('Cookie');
+  if Idx >= 0 then
+    RequestHeaders.Delete(Idx);
+
   CurrentURL := NextURL;
-  CookieStr := Cookies^.HeaderFor(NextURL,
-    SameText(ParseURI(NextURL).Host, ParseURI(ASrc).Host));
+  CookieStr := CookieJar^.HeaderFor(NextURL, SameHTTPOrigin(FInitialURL, NextURL));
   if CookieStr <> '' then
-    Client.AddHeader('Cookie', CookieStr);
+    AddHeader('Cookie', CookieStr);
 end;
 
 procedure SetTryFailure(var R: TRequestResult; E: Exception);
@@ -479,6 +491,7 @@ begin
 
   // Copy simple fields
   Dest.FBaseURL := Source.FBaseURL;
+  Dest.FCABundle := Source.FCABundle;
   Dest.FUserAgent := Source.FUserAgent;
   Dest.FTimeout := Source.FTimeout;
   Dest.FRetryCount := Source.FRetryCount;
@@ -845,39 +858,30 @@ function THttpSession.DoRequest(const Method, URL: string; Body: TStream;
   const Params: array of TKeyValue; Target: TStream;
   OnProgress: TProgressProc; OnProgressEvent: TProgressEvent): TResponse;
 var
-  Client: TFPHTTPClient;
-  RedirectHandler: TRedirectCookieHandler;
+  Client: TSessionHTTPClient;
   FullURL: string;
   I: Integer;
 begin
   FullURL := AppendQueryParams(GetFullURL(URL), Params);
-  Client := GetClient;
+  Client := TSessionHTTPClient(GetClient);
+  Client.CABundle := FCABundle;
   SetupRequest(Client, FullURL);
   if ContentType <> '' then
     Client.AddHeader('Content-Type', ContentType);
   for I := 0 to High(Headers) do
     Client.AddHeader(Headers[I].Key, Headers[I].Value);
 
-  RedirectHandler := TRedirectCookieHandler.Create;
+  Client.CookieJar := @FCookies;
   try
-    RedirectHandler.Cookies := @FCookies;
-    RedirectHandler.CurrentURL := FullURL;
-    Client.OnRedirect := @RedirectHandler.HandleRedirect;
-    try
-      if Assigned(Target) then
-        Result := ExecuteRequest(Client, Method, FullURL, Body, Target,
-          OnProgress, OnProgressEvent, FRetryCount, FRetryDelay)
-      else
-        Result := ExecuteRequest(Client, Method, FullURL, Body, FRetryCount,
-          FRetryDelay);
-    finally
-      Client.OnRedirect := nil;
-    end;
-    // Cookies from the final response belong to the last URL requested.
-    ApplySetCookieHeaders(FCookies, Client.ResponseHeaders,
-      RedirectHandler.CurrentURL);
+    if Assigned(Target) then
+      Result := ExecuteRequest(Client, Method, FullURL, Body, Target,
+        OnProgress, OnProgressEvent, FRetryCount, FRetryDelay)
+    else
+      Result := ExecuteRequest(Client, Method, FullURL, Body, FRetryCount,
+        FRetryDelay);
+    ApplySetCookieHeaders(FCookies, Client.ResponseHeaders, Client.CurrentURL);
   finally
-    RedirectHandler.Free;
+    Client.CookieJar := nil;
   end;
 end;
 
@@ -928,19 +932,25 @@ end;
 
 function THttpSession.Get(const URL: string): TResponse;
 begin
-  Result := DoTextRequest('GET', URL, '', False, '', [], []);
+  Result := Get(URL, [], []);
 end;
 
 function THttpSession.Get(const URL: string;
   const Headers: array of TKeyValue): TResponse;
 begin
-  Result := DoTextRequest('GET', URL, '', False, '', Headers, []);
+  Result := Get(URL, Headers, []);
+end;
+
+function THttpSession.Get(const URL: string;
+  const Headers, Params: array of TKeyValue): TResponse;
+begin
+  Result := Send('GET', URL, '', '', Headers, Params);
 end;
 
 function THttpSession.GetWithParams(const URL: string;
   const Params: array of TKeyValue): TResponse;
 begin
-  Result := DoTextRequest('GET', URL, '', False, '', [], Params);
+  Result := Get(URL, [], Params);
 end;
 
 function THttpSession.Post(const URL: string; const Body: string; const ContentType: string): TResponse;
@@ -1043,14 +1053,25 @@ end;
 
 function THttpSession.TryGet(const URL: string): TRequestResult;
 begin
-  try
-    Result.Response := Get(URL);
-    Result.Success := True;
-    Result.Error := '';
-  except
-    on E: Exception do
-      SetTryFailure(Result, E);
-  end;
+  Result := TryGet(URL, [], []);
+end;
+
+function THttpSession.TryGet(const URL: string;
+  const Headers: array of TKeyValue): TRequestResult;
+begin
+  Result := TryGet(URL, Headers, []);
+end;
+
+function THttpSession.TryGetWithParams(const URL: string;
+  const Params: array of TKeyValue): TRequestResult;
+begin
+  Result := TryGet(URL, [], Params);
+end;
+
+function THttpSession.TryGet(const URL: string;
+  const Headers, Params: array of TKeyValue): TRequestResult;
+begin
+  Result := TrySend('GET', URL, '', '', Headers, Params);
 end;
 
 function THttpSession.TryPost(const URL: string; const Body: string;
@@ -1316,6 +1337,11 @@ begin
   FUserAgent := UserAgent;
 end;
 
+procedure THttpSession.SetCABundle(const FilePath: string);
+begin
+  FCABundle := FilePath;
+end;
+
 procedure THttpSession.SetTimeout(Timeout: Integer);
 begin
   FTimeout := Timeout;
@@ -1404,6 +1430,7 @@ begin
   Self.FCookies.Clear;
   Self.FClient := nil;
   Self.FBaseURL := '';
+  Self.FCABundle := '';
   Self.FUserAgent := DEFAULT_USER_AGENT;
   Self.FTimeout := 30000; // 30 seconds default timeout
   Self.FRetryCount := DEFAULT_RETRY_COUNT;

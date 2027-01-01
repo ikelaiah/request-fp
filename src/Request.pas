@@ -31,6 +31,8 @@ type
   ENetworkError = class(ERequestError);
   { Connect timeout, or a read/write failure after the I/O timeout elapsed. }
   ETimeoutError = class(ENetworkError);
+  { Certificate, hostname or trust configuration failure. Never retried. }
+  ECertificateError = class(ENetworkError);
 
   { Streaming progress: bytes written so far and the expected total, which is
     -1 when the server sends no Content-Length. Raise an exception to cancel. }
@@ -54,30 +56,17 @@ type
     FJSON: TJSONData;
     function GetOK: Boolean;
     
-    {
-      @description Returns the content body of the HTTP response as text
-      
-      @usage Use when you need to access the raw text content of the response
-      
-      @returns String containing the raw response body
-    }
-    function GetText: string;
-    
-    {
-      @description Returns the content body of the HTTP response parsed as JSON
-      
-      @usage Use when you expect a JSON response and need to work with it as a JSON object
-      
-      @returns IJSONValue interface to the parsed JSON structure
-      
-      @warning Raises ERequestError if the content cannot be parsed as valid JSON
-    }
     function GetJSON: TJSONData;
   public
     StatusCode: Integer;
     
-    property Text: string read GetText;
+    property Text: string read FContent;
+    { Parsed on first access. Empty bodies return nil. Parse failures raise
+      ERequestError. The response owns the value and all its children. }
     property JSON: TJSONData read GetJSON;
+    { Returns False and sets Value to nil for an empty or unparseable body.
+      On success Value borrows the same object as JSON, including JSON null. }
+    function TryJSON(out Value: TJSONData): Boolean;
     { True when the response status is in the 200..299 range. }
     property OK: Boolean read GetOK;
 
@@ -158,7 +147,7 @@ type
     property OK: Boolean read GetOK;
   end;
 
-  { Writes a download to FilePath + '.part'. Commit replaces FilePath with it;
+  { Writes a download to a unique sibling file. Commit replaces FilePath with it;
     freeing without Commit deletes the partial file, so FilePath is never left
     half-written. Used by Download; applications rarely need it directly. }
   TDownloadFile = class
@@ -483,7 +472,7 @@ type
     class function TryHead(const URL: string; const Headers: array of TKeyValue): TRequestResult; static; overload;
 
     { Streams a GET response to FilePath without holding it in memory.
-      A 2xx body goes to FilePath + '.part', which replaces FilePath once
+      A 2xx body goes to a unique .part file, which replaces FilePath once
       complete; Response.Text is then empty. Any other status leaves FilePath
       untouched and puts the body in Response.Text. A failed or cancelled
       transfer deletes the partial file. }
@@ -522,9 +511,15 @@ type
     class procedure SetTimeout(Milliseconds: Integer); static;
     class function GetTimeout: Integer; static;
 
+    { Use a PEM CA file instead of system trust for stateless calls.
+      An empty path restores the platform default. }
+    class procedure SetCABundle(const FilePath: string); static;
+    class function GetCABundle: string; static;
+
     { Automatic retries for all Http requests (default 2 retries, 250 ms
       first delay, doubling). Only GET, HEAD, PUT, and DELETE are retried,
-      on network errors (not timeouts), 429, and 503. SetRetry(0, 0)
+      on network errors (excluding timeouts and certificate failures),
+      429, and 503. SetRetry(0, 0)
       disables. Sessions have their own SetRetry. }
     class procedure SetRetry(MaxRetries, BaseDelayMS: Integer); static;
     class function GetRetryCount: Integer; static;
@@ -574,8 +569,10 @@ function ExecuteRequest(Client: TFPHTTPClient; const Method, URL: string;
 { Parses an HTTP or cookie date such as "Wed, 21 Oct 2015 07:28:00 GMT" or
   "Wednesday, 21-Oct-15 07:28:00 GMT" into a UTC TDateTime. }
 function TryParseHTTPDate(const S: string; out Value: TDateTime): Boolean;
-{ For an OnRedirect handler: removes the Authorization header when a redirect
-  leaves the original host, so credentials are not sent to another server. }
+{ Compares scheme, host and effective port of two absolute HTTP(S) URLs. }
+function SameHTTPOrigin(const Source, Dest: string): Boolean;
+{ Remove explicit Authorization and Cookie headers on a change of origin.
+  Reject HTTPS downgrades before FPC can resend any request data. }
 procedure DropAuthOnHostChange(Client: TFPHTTPClient; const Source,
   Dest: string);
 { Raises ERequestError for an https:// URL while Client has a proxy set,
@@ -601,7 +598,7 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, URIParser;
+  ssockets, DateUtils, base64, URIParser, Request.TLS;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -620,6 +617,7 @@ const
 var
   SSLInitialized: Boolean = False;
   GDefaultTimeout: Integer = 30000;
+  GDefaultCABundle: string = '';
   GRetryCount: Integer = DEFAULT_RETRY_COUNT;
   GRetryDelay: Integer = DEFAULT_RETRY_DELAY_MS;
   GConnectTimeout: Integer = 3000;
@@ -932,17 +930,14 @@ end;
 
 class operator TResponse.Copy(constref Source: TResponse; var Dest: TResponse);
 begin
+  if @Source = @Dest then
+    Exit;
   if Assigned(Dest.FJSON) then
     Dest.FJSON.Free;
   Dest.FContent := Source.FContent;
   Dest.FHeaders := Source.FHeaders;
   Dest.StatusCode := Source.StatusCode;
   Dest.FJSON := nil; // Prevent double-free
-end;
-
-function TResponse.GetText: string;
-begin
-  Result := FContent;
 end;
 
 function TResponse.GetOK: Boolean;
@@ -964,22 +959,15 @@ end;
 function TResponse.GetJSON: TJSONData;
 var
   Parser: TJSONParser;
-  Stream: TStringStream;
 begin
-  // Lazy initialization of JSON - only parse when needed
   if not Assigned(FJSON) and (FContent <> '') then
   begin
     try
-      Stream := TStringStream.Create(FContent);
+      Parser := TJSONParser.Create(FContent, [joUTF8]);
       try
-        Parser := TJSONParser.Create(Stream, [joUTF8]);
-        try
-          FJSON := Parser.Parse;
-        finally
-          Parser.Free;
-        end;
+        FJSON := Parser.Parse;
       finally
-        Stream.Free;
+        Parser.Free;
       end;
     except
       on E: Exception do
@@ -987,6 +975,17 @@ begin
     end;
   end;
   Result := FJSON;
+end;
+
+function TResponse.TryJSON(out Value: TJSONData): Boolean;
+begin
+  try
+    Value := GetJSON;
+  except
+    on E: ERequestError do
+      Value := nil;
+  end;
+  Result := Assigned(Value);
 end;
 
 function TResponse.HeaderValue(const Name: string): string;
@@ -1126,44 +1125,97 @@ end;
 
 { Shared request pipeline }
 
+function EffectivePort(const URI: TURI): Word;
+begin
+  Result := URI.Port;
+  if Result = 0 then
+    if SameText(URI.Protocol, 'https') then
+      Result := 443
+    else
+      Result := 80;
+end;
+
+function SameHTTPOrigin(const Source, Dest: string): Boolean;
+var
+  A, B: TURI;
+begin
+  A := ParseURI(Source);
+  B := ParseURI(Dest);
+  Result := (A.Host <> '') and SameText(A.Host, B.Host) and
+    SameText(A.Protocol, B.Protocol) and (EffectivePort(A) = EffectivePort(B));
+end;
+
 procedure DropAuthOnHostChange(Client: TFPHTTPClient; const Source,
   Dest: string);
 var
-  DestHost: string;
+  NextURL, Name: string;
   Idx: Integer;
 begin
-  DestHost := ParseURI(Dest).Host;
-  if (DestHost = '') or SameText(DestHost, ParseURI(Source).Host) then
+  NextURL := Dest;
+  if not IsAbsoluteURI(Dest) then
+    ResolveRelativeURI(Source, Dest, NextURL);
+  if SameHTTPOrigin(Source, NextURL) then
     Exit;
-  Idx := Client.RequestHeaders.IndexOfName('Authorization');
-  if Idx >= 0 then
-    Client.RequestHeaders.Delete(Idx);
+  Client.Cookies.Clear;
+  for Idx := Client.RequestHeaders.Count - 1 downto 0 do
+  begin
+    Name := Trim(Client.RequestHeaders.Names[Idx]);
+    if SameText(Name, 'Authorization') or SameText(Name, 'Cookie') then
+      Client.RequestHeaders.Delete(Idx);
+  end;
+  if SameText(ParseURI(Source).Protocol, 'https') and
+     not SameText(ParseURI(NextURL).Protocol, 'https') then
+    raise ERequestError.Create('Refusing redirect from HTTPS to an insecure URL');
 end;
 
-procedure CheckProxySupport(Client: TFPHTTPClient; const URL: string);
+procedure CheckHTTPSProxy(Client: TFPHTTPClient);
 begin
-  if (Pos('https://', LowerCase(URL)) = 1) and (Client.Proxy.Host <> '') and
-     (Client.Proxy.Port > 0) then
+  if (Client.Proxy.Host <> '') and (Client.Proxy.Port > 0) then
     raise ERequestError.Create('HTTPS through a proxy is not supported ' +
       '(FPC 3.2.2 has no CONNECT tunnel); remove the proxy for https:// URLs');
 end;
 
+procedure CheckProxySupport(Client: TFPHTTPClient; const URL: string);
+begin
+  if SameText(ParseURI(URL).Protocol, 'https') then
+    CheckHTTPSProxy(Client);
+end;
+
 type
-  { OnRedirect handler for stateless clients. }
-  TRedirectGuard = class
+  { Stateless callbacks shared by Request-FP clients. }
+  TRequestGuard = class
   public
+    procedure GetSocketHandler(Sender: TObject; const UseSSL: Boolean;
+      out Handler: TSocketHandler);
     procedure HandleRedirect(Sender: TObject; const ASrc: string;
       var ADest: string);
   end;
 
-procedure TRedirectGuard.HandleRedirect(Sender: TObject; const ASrc: string;
+procedure TRequestGuard.GetSocketHandler(Sender: TObject; const UseSSL: Boolean;
+  out Handler: TSocketHandler);
+var
+  Verified: TVerifiedSocketHandler;
+begin
+  Handler := nil;
+  if not UseSSL then
+    Exit;
+  // This hook also runs for HTTPS reached through a redirect from HTTP.
+  CheckHTTPSProxy(TFPHTTPClient(Sender));
+  EnsureSSL;
+  Verified := TVerifiedSocketHandler.Create;
+  if Sender is TRequestHTTPClient then
+    Verified.CABundle := TRequestHTTPClient(Sender).CABundle;
+  Handler := Verified;
+end;
+
+procedure TRequestGuard.HandleRedirect(Sender: TObject; const ASrc: string;
   var ADest: string);
 begin
   DropAuthOnHostChange(TFPHTTPClient(Sender), ASrc, ADest);
 end;
 
 var
-  GRedirectGuard: TRedirectGuard = nil;
+  GRequestGuard: TRequestGuard = nil;
 
 function TryParseHTTPDate(const S: string; out Value: TDateTime): Boolean;
 const
@@ -1218,16 +1270,26 @@ end;
 function AppendQueryParams(const URL: string;
   const Params: array of TKeyValue): string;
 var
-  QueryStr: string;
+  QueryStr, Fragment: string;
+  P, QueryStart: SizeInt;
 begin
   Result := URL;
-  QueryStr := EncodeFormFields(Params);
-  if QueryStr = '' then
+  if Length(Params) = 0 then
     Exit;
-  if Pos('?', Result) > 0 then
-    Result := Result + '&' + QueryStr
-  else
-    Result := Result + '?' + QueryStr;
+  Fragment := '';
+  P := Pos('#', URL);
+  if P > 0 then
+  begin
+    Fragment := Copy(URL, P, MaxInt);
+    Result := Copy(URL, 1, P - 1);
+  end;
+  QueryStr := EncodeFormFields(Params);
+  QueryStart := Pos('?', Result);
+  if QueryStart = 0 then
+    Result := Result + '?'
+  else if (QueryStart < Length(Result)) and (Result[Length(Result)] <> '&') then
+    Result := Result + '&';
+  Result := Result + QueryStr + Fragment;
 end;
 
 function LooksLikeNetworkError(const Msg: string): Boolean;
@@ -1366,10 +1428,14 @@ end;
 { TDownloadFile }
 
 constructor TDownloadFile.Create(const AFilePath: string);
+var
+  ID: TGUID;
 begin
   inherited Create;
   FFilePath := AFilePath;
-  FPartPath := AFilePath + '.part';
+  if CreateGUID(ID) <> 0 then
+    raise ERequestError.Create('Cannot allocate a temporary download name');
+  FPartPath := AFilePath + '.' + Copy(GUIDToString(ID), 2, 36) + '.part';
   try
     FStream := TFileStream.Create(FPartPath, fmCreate);
   except
@@ -1390,12 +1456,33 @@ end;
 procedure TDownloadFile.Commit;
 begin
   FreeAndNil(FStream);
-  if FileExists(FFilePath) and not SysUtils.DeleteFile(FFilePath) then
-    raise ERequestError.Create('Cannot replace "' + FFilePath + '"');
+  // Replace in a single filesystem operation so a failed rename keeps the old file.
+  {$IFDEF WINDOWS}
+  if not MoveFileExW(PWideChar(UnicodeString(FPartPath)),
+    PWideChar(UnicodeString(FFilePath)), MOVEFILE_REPLACE_EXISTING) then
+  {$ELSE}
   if not SysUtils.RenameFile(FPartPath, FFilePath) then
-    raise ERequestError.Create('Cannot rename "' + FPartPath + '" to "' +
-      FFilePath + '"');
+  {$ENDIF}
+    raise ERequestError.CreateFmt('Cannot replace "%s": %s',
+      [FFilePath, SysErrorMessage(GetLastOSError)]);
   FCommitted := True;
+end;
+
+{ FPC can return normally when a peer closes a fixed-length body early.
+  HEAD and 204 have no body even when a length is advertised. }
+procedure CheckResponseLength(Client: TFPHTTPClient; const Method: string;
+  Received: Int64);
+var
+  Expected: Int64;
+begin
+  if SameText(Method, 'HEAD') or (Client.ResponseStatusCode = 204) then
+    Exit;
+  Expected := StrToInt64Def(Client.GetHeader(Client.ResponseHeaders,
+    'Content-Length'), -1);
+  if (Expected >= 0) and (Received <> Expected) then
+    raise ENetworkError.CreateFmt(
+      'Network Error: connection closed after %d of %d bytes',
+      [Received, Expected]);
 end;
 
 { Runs the request, writing the body to Sink when given or to memory. }
@@ -1403,19 +1490,19 @@ function RunRequest(Client: TFPHTTPClient; const Method, URL: string;
   Body: TStream; Sink: TResponseSink): TResponse;
 var
   ResponseStream: TMemoryStream;
+  PreviousHandler: TGetSocketHandlerEvent;
   StartTick: QWord;
 begin
   ResponseStream := nil;
   try
     StartTick := GetTickCount64;
     try
-      CheckProxySupport(Client, URL);
-      if Pos('https://', LowerCase(URL)) = 1 then
-        EnsureSSL;
       if Assigned(Body) then
         Body.Position := 0;
       if Assigned(Sink) then
         Sink.Reset;
+      PreviousHandler := Client.OnGetSocketHandler;
+      Client.OnGetSocketHandler := @GRequestGuard.GetSocketHandler;
       Client.RequestBody := Body;
       try
         // Accept any status; callers inspect StatusCode, OK, or RaiseForStatus.
@@ -1428,6 +1515,7 @@ begin
         end;
       finally
         Client.RequestBody := nil;
+        Client.OnGetSocketHandler := PreviousHandler;
       end;
       // FPC returns status 0 when the server closes without a response.
       if Client.ResponseStatusCode <= 0 then
@@ -1436,12 +1524,22 @@ begin
       Result.StatusCode := Client.ResponseStatusCode;
       Result.FHeaders := Client.ResponseHeaders.Text;
       if Assigned(Sink) then
-        Result.SetContent(ReadStreamAsUTF8String(Sink.ErrorBody))
+      begin
+        if Result.OK then
+          CheckResponseLength(Client, Method, Sink.Received);
+        Result.SetContent(ReadStreamAsUTF8String(Sink.ErrorBody));
+      end
       else
+      begin
+        if Result.OK then
+          CheckResponseLength(Client, Method, ResponseStream.Size);
         Result.SetContent(ReadStreamAsUTF8String(ResponseStream));
+      end;
     except
       on E: ERequestError do
         raise;
+      on E: ETLSVerificationError do
+        raise ECertificateError.Create('TLS certificate verification failed: ' + E.Message);
       on E: Exception do
         raise CreateRequestError(E, GetTickCount64 - StartTick,
           Client.IOTimeout);
@@ -1461,13 +1559,19 @@ end;
 function RetryAfterMS(const Value: string): Int64;
 var
   Seconds: Int64;
+  I: Integer;
   When: TDateTime;
 begin
   Result := -1;
-  if TryStrToInt64(Trim(Value), Seconds) then
+  if (Value <> '') and (Value[1] in ['0'..'9']) then
   begin
-    if Seconds >= 0 then
-      Result := Seconds * 1000;
+    // Delay-seconds has no size limit on the wire. Saturate before overflow.
+    for I := 1 to Length(Value) do
+      if not (Value[I] in ['0'..'9']) then
+        Exit;
+    if not TryStrToInt64(Value, Seconds) or (Seconds > High(Int64) div 1000) then
+      Exit(High(Int64));
+    Result := Seconds * 1000;
   end
   else if TryParseHTTPDate(Value, When) then
   begin
@@ -1477,19 +1581,23 @@ begin
   end;
 end;
 
-{ Runs the request, retrying idempotent methods on network errors (not
-  timeouts), 429, and 503. Waits DelayMS, then doubles it, unless the server
+{ Runs the request, retrying idempotent methods on network errors
+  (excluding timeouts and certificate failures), 429, and 503. Waits
+  DelayMS, then doubles it, unless the server
   sends Retry-After. A Retry-After longer than the timeout is not waited for:
   the response is returned. Never retries after body bytes reached Sink. }
 function RunWithRetries(Client: TFPHTTPClient; const Method, URL: string;
   Body: TStream; Sink: TResponseSink; MaxRetries, DelayMS: Integer): TResponse;
 var
   Attempt: Integer;
-  Wait, Limit: Int64;
+  Wait, Limit, RetryAfter: Int64;
   Retry: Boolean;
+  InitialHeaders: string;
 begin
   if not IsRetryableMethod(Method) then
     MaxRetries := 0;
+  if MaxRetries > 0 then
+    InitialHeaders := Client.RequestHeaders.Text;
   Limit := Client.IOTimeout;
   if Limit <= 0 then
     Limit := MAX_RETRY_WAIT_MS;
@@ -1503,16 +1611,17 @@ begin
          ((Result.StatusCode = 429) or (Result.StatusCode = 503)) then
       begin
         Retry := True;
-        if RetryAfterMS(Result.HeaderValue('Retry-After')) >= 0 then
+        RetryAfter := RetryAfterMS(Result.HeaderValue('Retry-After'));
+        if RetryAfter >= 0 then
         begin
-          Wait := RetryAfterMS(Result.HeaderValue('Retry-After'));
+          Wait := RetryAfter;
           Retry := Wait <= Limit;
         end;
       end;
     except
       on E: ENetworkError do
       begin
-        if (Attempt >= MaxRetries) or (E is ETimeoutError) or
+        if (Attempt >= MaxRetries) or (E is ETimeoutError) or (E is ECertificateError) or
            (Assigned(Sink) and (Sink.Received > 0)) then
           raise;
         Retry := True;
@@ -1520,6 +1629,10 @@ begin
     end;
     if not Retry then
       Exit;
+    // Redirects mutate credentials in place. A retry starts at the original
+    // URL, so it must never send headers or cookies from the last hop.
+    Client.RequestHeaders.Text := InitialHeaders;
+    Client.Cookies.Clear;
     if Wait > 0 then
       Sleep(Wait);
     Inc(Attempt);
@@ -1539,7 +1652,6 @@ function ExecuteRequest(Client: TFPHTTPClient; const Method, URL: string;
   RetryDelayMS: Integer): TResponse;
 var
   Sink: TResponseSink;
-  Expected: Int64;
 begin
   if Target = nil then
     raise ERequestError.Create('Target stream cannot be nil');
@@ -1547,16 +1659,6 @@ begin
   try
     Result := RunWithRetries(Client, Method, URL, Body, Sink, MaxRetries,
       RetryDelayMS);
-    { FPC stops quietly when the server closes early, so check the length
-      to avoid saving a truncated body as complete. }
-    if Result.OK and not SameText(Method, 'HEAD') then
-    begin
-      Expected := StrToInt64Def(Result.HeaderValue('Content-Length'), -1);
-      if (Expected >= 0) and (Sink.Received <> Expected) then
-        raise ENetworkError.CreateFmt(
-          'Network Error: connection closed after %d of %d bytes',
-          [Sink.Received, Expected]);
-    end;
   finally
     Sink.Free;
   end;
@@ -1567,9 +1669,10 @@ function NewClient(const DefaultContentType: string;
 var
   I: Integer;
 begin
-  Result := TFPHTTPClient.Create(nil);
+  Result := TRequestHTTPClient.Create(nil);
+  TRequestHTTPClient(Result).CABundle := GDefaultCABundle;
   Result.AllowRedirect := True;
-  Result.OnRedirect := @GRedirectGuard.HandleRedirect;
+  Result.OnRedirect := @GRequestGuard.HandleRedirect;
   Result.IOTimeout := GDefaultTimeout;
   Result.ConnectTimeout := GConnectTimeout;
   if GProxyHost <> '' then
@@ -1883,6 +1986,16 @@ begin
 end;
 
 { THttp }
+
+class procedure THttp.SetCABundle(const FilePath: string);
+begin
+  GDefaultCABundle := FilePath;
+end;
+
+class function THttp.GetCABundle: string;
+begin
+  Result := GDefaultCABundle;
+end;
 
 class procedure THttp.SetTimeout(Milliseconds: Integer);
 begin
@@ -2585,7 +2698,7 @@ begin
 end;
 
 initialization
-  GRedirectGuard := TRedirectGuard.Create;
+  GRequestGuard := TRequestGuard.Create;
   { OpenSSL loads lazily on the first HTTPS request. Only pick the
     library names here so FPC's own loader finds OpenSSL 3 as well. }
   {$IF DEFINED(WINDOWS) AND DEFINED(LEGACY_OPENSSL_LOADER)}
@@ -2600,6 +2713,6 @@ initialization
 
 finalization
   // OpenSSL cleanup is handled by opensslsockets unit
-  FreeAndNil(GRedirectGuard);
+  FreeAndNil(GRequestGuard);
 
 end.

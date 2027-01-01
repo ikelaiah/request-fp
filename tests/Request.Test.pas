@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, fpjson, jsonparser,
-  openssl, md5, Request, Test.Support;
+  openssl, md5, fphttpclient, Request, Test.Support;
 
 type
   { TRequestSimpleTests }
@@ -59,7 +59,7 @@ type
     procedure Test23_IsSuccessStatus;
     procedure Test24_SaveToFile;
 
-    // SSL/OpenSSL initialization test (optional, not run in -a mode)
+    // OpenSSL initialization without an external connection
     procedure Test25_SSLInitialization;
     procedure Test26_ConvenienceHelpers;
     procedure Test27_PostForm;
@@ -96,6 +96,13 @@ type
     procedure Test54_ConnectTimeoutSetting;
     procedure Test55_ProxyForHTTP;
     procedure Test56_CrossHostRedirectDropsAuth;
+    procedure Test57_QueryBeforeFragment;
+    procedure Test58_IncompleteResponse;
+    procedure Test59_DownloadPreservesSibling;
+    procedure Test60_LargeRetryAfter;
+    procedure Test61_TryJSON;
+    procedure Test62_RedirectCredentials;
+    procedure Test63_FailedReplacementKeepsDestination;
   end;
 
 implementation
@@ -857,7 +864,7 @@ begin
       R.HeaderValue('Content-Length'));
     AssertTrue('File holds the exact bytes',
       IsPatternBytes(ReadFileText(Path), ByteCount));
-    AssertFalse('No partial file left', FileExists(Path + '.part'));
+    AssertFalse('No partial file left', HasPartialDownload(Path));
     AssertTrue('Progress was reported', FProgressCalls > 0);
     AssertEquals('Last progress = all bytes', ByteCount, FLastReceived);
     AssertEquals('Total from Content-Length', ByteCount, FLastTotal);
@@ -902,7 +909,7 @@ begin
     AssertEquals('Status', 404, R.StatusCode);
     AssertTrue('Error body is in Text', Pos('404', R.Text) > 0);
     AssertEquals('Existing file untouched', 'old', ReadFileText(Path));
-    AssertFalse('No partial file left', FileExists(Path + '.part'));
+    AssertFalse('No partial file left', HasPartialDownload(Path));
 
     Res := Http.TryDownload(TestURL('/status/500'), Path);
     AssertTrue('Transport succeeded', Res.Success);
@@ -933,12 +940,12 @@ begin
     end;
     AssertTrue('Exception from the callback cancels', Raised);
     AssertEquals('Existing file untouched', 'old', ReadFileText(Path));
-    AssertFalse('Partial file deleted', FileExists(Path + '.part'));
+    AssertFalse('Partial file deleted', HasPartialDownload(Path));
 
     FProgressCalls := 0;
     Res := Http.TryDownload(TestURL('/bytes/300000'), Path, @TrackProgress);
     AssertFalse('TryDownload reports the cancel', Res.Success);
-    AssertFalse('Partial file deleted', FileExists(Path + '.part'));
+    AssertFalse('Partial file deleted', HasPartialDownload(Path));
   finally
     FCancelAfter := 0;
     DeleteFile(Path);
@@ -961,7 +968,7 @@ begin
   end;
   AssertTrue('Short body raises ENetworkError', Raised);
   AssertFalse('No file created', FileExists(Path));
-  AssertFalse('Partial file deleted', FileExists(Path + '.part'));
+  AssertFalse('Partial file deleted', HasPartialDownload(Path));
 end;
 
 procedure TRequestSimpleTests.Test41_GetToStreamRedirectAndPlainProc;
@@ -1463,26 +1470,152 @@ begin
     R.JSON.FindPath('headers.Authorization') = nil);
 end;
 
-procedure TRequestSimpleTests.Test25_SSLInitialization;
-var
-  FailureMessage: string;
+procedure TRequestSimpleTests.Test57_QueryBeforeFragment;
 begin
-  { Verify FPC can load and initialize OpenSSL without depending on an
-    external HTTPS service. }
+  AssertEquals('/items?q=a%20b#section?next',
+    AppendQueryParams('/items#section?next', [KV('q', 'a b')]));
+  AssertEquals('/items?page=1&q=a%23b#top',
+    AppendQueryParams('/items?page=1#top', [KV('q', 'a#b')]));
+  AssertEquals('/items?q=1', AppendQueryParams('/items?', [KV('q', '1')]));
+  AssertEquals('/items?a=2&q=1',
+    AppendQueryParams('/items?a=2&', [KV('q', '1')]));
+  AssertEquals('/items#top', AppendQueryParams('/items#top', []));
+end;
 
-  FailureMessage := '';
+procedure TRequestSimpleTests.Test58_IncompleteResponse;
+var
+  Attempt: TRequestResult;
+begin
+  Attempt := Http.TryGet(TestURL('/truncated-bytes/64'));
+  AssertFalse('A short response must not be reported as OK', Attempt.Success);
+  AssertEquals(0, Attempt.Response.StatusCode);
+  AssertTrue('Error includes the byte counts', Pos('32 of 64', Attempt.Error) > 0);
+  AssertTrue('HEAD can advertise a body without sending it',
+    Http.Head(TestURL('/get')).OK);
+end;
+
+procedure TRequestSimpleTests.Test59_DownloadPreservesSibling;
+var
+  Path: string;
+begin
+  Path := GetTempFileName(GetTempDir, 'rfp');
   try
-    AssertTrue('OpenSSL should initialize', InitSSLInterface);
-    AssertTrue('OpenSSL should report as loaded', IsSSLloaded);
-    WriteLn('SSL initialization test PASSED - OpenSSL is working correctly');
-  except
-    on E: Exception do
-    begin
-      FailureMessage := 'SSL initialization test FAILED: ' + E.Message;
-      WriteLn(FailureMessage);
-      Fail(FailureMessage);
-    end;
+    WriteFileText(Path, 'old');
+    WriteFileText(Path + '.part', 'unrelated');
+    Http.Download(TestURL('/health'), Path).RaiseForStatus;
+    AssertEquals('ok', ReadFileText(Path));
+    AssertTrue('A sibling with the same suffix survives', FileExists(Path + '.part'));
+    AssertEquals('unrelated', ReadFileText(Path + '.part'));
+  finally
+    DeleteFile(Path + '.part');
+    DeleteFile(Path);
   end;
+end;
+
+procedure TRequestSimpleTests.Test60_LargeRetryAfter;
+var
+  Response: TResponse;
+begin
+  Http.SetRetry(1, 0);
+  Response := Http.Get(TestURL('/flaky?key=' + FlakyKey +
+    '&fail=1&retry_after=9223372036854775807'));
+  AssertEquals('A delay beyond the timeout returns the first response',
+    503, Response.StatusCode);
+end;
+
+procedure TRequestSimpleTests.Test61_TryJSON;
+var
+  Response: TResponse;
+  Value: TJSONData;
+begin
+  Response.SetContent('{"name":"Ada"}');
+  AssertTrue(Response.TryJSON(Value));
+  AssertTrue('Reuses the parsed tree', Value = Response.JSON);
+  AssertEquals('Ada', Value.GetPath('name').AsString);
+  Response.SetContent('');
+  AssertFalse(Response.TryJSON(Value));
+  AssertTrue(Value = nil);
+  Response.SetContent('null');
+  AssertTrue('JSON null is valid', Response.TryJSON(Value));
+  AssertTrue(Value.JSONType = jtNull);
+  Response.SetContent('<html>');
+  AssertFalse(Response.TryJSON(Value));
+  AssertTrue(Value = nil);
+end;
+
+procedure TRequestSimpleTests.Test62_RedirectCredentials;
+var
+  Client: TFPHTTPClient;
+begin
+  Client := TFPHTTPClient.Create(nil);
+  try
+    Client.AddHeader('Authorization', 'Bearer test');
+    Client.AddHeader('Cookie', 'sid=test');
+    DropAuthOnHostChange(Client, 'https://example.org', 'https://EXAMPLE.org:443/a');
+    AssertEquals('Default ports match', 2, Client.RequestHeaders.Count);
+    try
+      DropAuthOnHostChange(Client, 'https://example.org', 'http://example.org');
+      Fail('HTTPS downgrade must be rejected');
+    except
+      on E: ERequestError do
+        AssertTrue(Pos('Refusing redirect', E.Message) > 0);
+    end;
+    AssertEquals('Do not forward credentials on downgrade', 0, Client.RequestHeaders.Count);
+    Client.AddHeader('Authorization', 'Bearer test');
+    Client.RequestHeaders.Add('authorization: duplicate');
+    DropAuthOnHostChange(Client, 'https://example.org', 'https://example.org:444');
+    AssertEquals('Drop all credentials on port change', 0, Client.RequestHeaders.Count);
+  finally
+    Client.Free;
+  end;
+end;
+
+procedure TRequestSimpleTests.Test63_FailedReplacementKeepsDestination;
+var
+  Download: TDownloadFile;
+  Path: string;
+  {$IFDEF WINDOWS}
+  Locked: TFileStream;
+  {$ENDIF}
+begin
+  Path := GetTempFileName(GetTempDir, 'rfp');
+  try
+    WriteFileText(Path, 'original');
+    Download := TDownloadFile.Create(Path);
+    try
+      {$IFDEF WINDOWS}
+      Locked := TFileStream.Create(Path, fmOpenRead or fmShareExclusive);
+      try
+      {$ELSE}
+      // POSIX allows removing an open file. Make the rename source disappear.
+      AssertTrue(DeleteFile(Download.Stream.FileName));
+      {$ENDIF}
+        try
+          Download.Commit;
+          Fail('Replacement should have failed');
+        except
+          on E: ERequestError do
+            AssertTrue('Error identifies the destination', Pos(Path, E.Message) > 0);
+        end;
+      {$IFDEF WINDOWS}
+      finally
+        Locked.Free;
+      end;
+      {$ENDIF}
+    finally
+      Download.Free;
+    end;
+    AssertEquals('original', ReadFileText(Path));
+    AssertFalse(HasPartialDownload(Path));
+  finally
+    DeleteFile(Path);
+  end;
+end;
+
+procedure TRequestSimpleTests.Test25_SSLInitialization;
+begin
+  AssertTrue('OpenSSL should initialize', InitSSLInterface);
+  AssertTrue('OpenSSL should report as loaded', IsSSLloaded);
 end;
 
 initialization

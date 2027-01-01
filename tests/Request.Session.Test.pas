@@ -45,7 +45,7 @@ type
     procedure Test14_DeleteWithSession;
     
     // Advanced session features
-    procedure Test21_ConnectionPooling;
+    procedure Test21_RepeatedRequests;
     procedure Test22_TimeoutHandling;
     procedure Test23_ClearCookies;
     procedure Test24_ClearHeaders;
@@ -70,6 +70,8 @@ type
     procedure Test42_CookieJarDomainAndPath;
     procedure Test43_CookieJarSecureExpiryAndGlobal;
     procedure Test44_Session_CookieScopeOverHTTP;
+    procedure Test45_GetHeadersAndParams;
+    procedure Test46_RetryAfterRedirect;
   end;
 
 implementation
@@ -431,6 +433,12 @@ begin
     TJSONObject(Response.JSON.FindPath('cookies')).Count);
   AssertEquals('Session keeps its cookie', 'token',
     FSession.GetCookie('secret'));
+
+  OtherHostURL := StringReplace(TestBaseURL, '127.0.0.1', 'localhost', []) +
+    '/redirect-to?url=/cookies';
+  Response := FSession.GetWithParams('/redirect-to', [KV('url', OtherHostURL)]);
+  AssertEquals('A second redirect cannot restore global cookies on the other host',
+    0, TJSONObject(Response.JSON.GetPath('cookies')).Count);
 end;
 
 procedure TRequestSessionTests.TearDown;
@@ -440,10 +448,13 @@ begin
 end;
 
 procedure TRequestSessionTests.Test01_SessionCreation;
+var
+  Session: THttpSession;
+  Response: TResponse;
 begin
-  WriteLn('Test01_SessionCreation: Starting');
-  AssertTrue('Session should be created', True); // Just verify setup works
-  WriteLn('Test01_SessionCreation: Completed');
+  Response := Session.Get(TestURL('/headers'));
+  AssertEquals('New sessions set a default user agent', DEFAULT_USER_AGENT,
+    Response.JSON.GetPath('headers.User-Agent').AsString);
 end;
 
 procedure TRequestSessionTests.Test02_SessionWithBaseURL;
@@ -452,7 +463,6 @@ var
   URL: string;
   URLNode: TJSONData;
 begin
-  WriteLn('Test02_SessionWithBaseURL: Starting');
   Response := FSession.Get('/get');
   try
     AssertEquals('Status code should be 200', 200, Response.StatusCode);
@@ -467,7 +477,6 @@ begin
     // No need to free Response - it's managed by the advanced record
     raise;
   end;
-  WriteLn('Test02_SessionWithBaseURL: Completed');
 end;
 
 procedure TRequestSessionTests.Test03_PersistentHeaders;
@@ -475,7 +484,6 @@ var
   Response: TResponse;
   Headers: TJSONObject;
 begin
-  WriteLn('Test03_PersistentHeaders: Starting');
   // Add a custom header to the session
   FSession.SetBaseURL(TestBaseURL + '/');
   FSession.SetHeader('X-Custom-Header', 'session-value');
@@ -500,8 +508,6 @@ begin
     // No need to free Response - it's managed by the advanced record
     raise;
   end;
-
-  WriteLn('Test03_PersistentHeaders: Completed');
 end;
 
 procedure TRequestSessionTests.Test04_CookieHandling;
@@ -510,8 +516,6 @@ var
   Cookies: TJSONObject;
   CookieValue: string;
 begin
-
-  WriteLn('Test04_CookieHandling: Starting');
 
   // Manually set a cookie in the session to test if it gets sent
   FSession.SetCookie('testcookie', 'session-value');
@@ -546,8 +550,6 @@ begin
       // No need to free Response - it's managed by the advanced record
       raise;
     end;
-
-  WriteLn('Test04_CookieHandling: Completed');
 end;
 
 procedure TRequestSessionTests.Test05_SingleThreadedReuse;
@@ -555,8 +557,6 @@ var
   Response: TResponse;
   Headers: TJSONObject;
 begin
-
-  WriteLn('Test05_SingleThreadedReuse: Starting');
 
   // Simple test to verify session works in a single-threaded context
   Response := FSession.Get('/get');
@@ -575,8 +575,6 @@ begin
   finally
     // No need to free Response - it's managed by the advanced record
   end;
-
-  WriteLn('Test05_SingleThreadedReuse: Completed');
 end;
 
 procedure TRequestSessionTests.Test11_GetWithSession;
@@ -584,8 +582,6 @@ var
   Response: TResponse;
   Headers: TJSONObject;
 begin
-
-  WriteLn('Test11_GetWithSession: Starting');
 
   Response := FSession.Get('/get');
   AssertEquals('Status code should be 200', 200, Response.StatusCode);
@@ -599,8 +595,6 @@ begin
   finally
     // Don't free Headers as it's owned by Response.JSON
   end;
-
-  WriteLn('Test11_GetWithSession: Completed');
 end;
 
 procedure TRequestSessionTests.Test12_PostWithSession;
@@ -609,8 +603,6 @@ var
   Data: TJSONObject;
   Form: TJSONObject;
 begin
-
-  WriteLn('Test12_PostWithSession: Starting');
 
   Response := FSession.Post('/post', 'test=session+data');
   AssertEquals('Status code should be 200', 200, Response.StatusCode);
@@ -634,8 +626,6 @@ begin
   finally
     // Don't free Form as it's owned by Response.JSON
   end;
-
-  WriteLn('Test12_PostWithSession: Completed');
 end;
 
 procedure TRequestSessionTests.Test13_PutWithSession;
@@ -643,8 +633,6 @@ var
   Response: TResponse;
   Data: TJSONObject;
 begin
-
-  WriteLn('Test13_PutWithSession: Starting');
 
   Response := FSession.Put('/put', 'test=updated+data');
   AssertEquals('Status code should be 200', 200, Response.StatusCode);
@@ -659,8 +647,6 @@ begin
   finally
     // Don't free Data as it's owned by Response.JSON
   end;
-
-  WriteLn('Test13_PutWithSession: Completed');
 end;
 
 procedure TRequestSessionTests.Test14_DeleteWithSession;
@@ -668,8 +654,6 @@ var
   Response: TResponse;
   Data: TJSONObject;
 begin
-
-  WriteLn('Test14_DeleteWithSession: Starting');
 
   Response := FSession.Delete('/delete');
   AssertEquals('Status code should be 200', 200, Response.StatusCode);
@@ -684,19 +668,13 @@ begin
   finally
     // Don't free Data as it's owned by Response.JSON
   end;
-
-  WriteLn('Test14_DeleteWithSession: Completed');
 end;
 
-procedure TRequestSessionTests.Test21_ConnectionPooling;
+procedure TRequestSessionTests.Test21_RepeatedRequests;
 var
   Response1, Response2: TResponse;
   URL1, URL2: string;
 begin
-
-  WriteLn('Test21_ConnectionPooling: Starting');
-
-
   // First request
   Response1 := FSession.Get('/get');
   if Response1.StatusCode = 502 then
@@ -704,17 +682,14 @@ begin
   AssertEquals('First request status code should be 200', 200, Response1.StatusCode);
   URL1 := Response1.JSON.GetPath('url').AsString;
   
-  // Second request - should reuse connection
+  // Both calls use the same session.
   Response2 := FSession.Get('/get');
   if Response2.StatusCode = 502 then
     Response2 := FSession.Get('/get');
   AssertEquals('Second request status code should be 200', 200, Response2.StatusCode);
   URL2 := Response2.JSON.GetPath('url').AsString;
   
-  // Both requests should have succeeded (connection pooling works)
   AssertTrue('Both requests should succeed', (URL1 <> '') and (URL2 <> ''));
-
-  WriteLn('Test21_ConnectionPooling: Completed');
 end;
 
 
@@ -726,8 +701,6 @@ var
   StartedAt, ElapsedMS: QWord;
   OldTimeout: Integer;
 begin
-
-WriteLn('Test22_TimeoutHandling: Starting');
 
   OldTimeout := 30000;
   ElapsedMS := 0;
@@ -760,8 +733,6 @@ WriteLn('Test22_TimeoutHandling: Starting');
     FSession.SetTimeout(OldTimeout);
     Server.Free;
   end;
-
-  WriteLn('Test22_TimeoutHandling: Completed');
 end;
 
 procedure TRequestSessionTests.Test23_ClearCookies;
@@ -769,8 +740,6 @@ var
   Response: TResponse;
   Cookies: TJSONObject;
 begin
-
-WriteLn('Test23_ClearCookies: Starting');
 
   // Manually set a cookie in the session
   FSession.SetCookie('testcookie', 'value');
@@ -801,7 +770,6 @@ WriteLn('Test23_ClearCookies: Starting');
     raise;
   end;
 
-  WriteLn('Test23_ClearCookies: Completed');
   // No need to free Response - it's managed by the advanced record
 end;
 
@@ -810,8 +778,6 @@ var
   Response: TResponse;
   Headers: TJSONObject;
 begin
-
-  WriteLn('Test24_ClearHeaders: Starting');
 
   // Add a custom header
   FSession.SetHeader('X-Custom-Header', 'test');
@@ -836,8 +802,6 @@ begin
   finally
     // Don't free Headers as it's owned by Response.JSON
   end;
-
-  WriteLn('Test24_ClearHeaders: Completed');
 end;
 
 procedure TRequestSessionTests.Test25_SessionMultipartUpload_Success;
@@ -1017,7 +981,7 @@ begin
   Res := FSession.TryDownload('/bytes/10', Path);
   AssertFalse('Connection failure reported', Res.Success);
   AssertFalse('No file created', FileExists(Path));
-  AssertFalse('No partial file left', FileExists(Path + '.part'));
+  AssertFalse('No partial file left', HasPartialDownload(Path));
 end;
 
 procedure TRequestSessionTests.Test38_Session_MultipartStreamsFile;
@@ -1253,6 +1217,52 @@ begin
     Cookies.Get('p', ''));
   AssertEquals('SetCookie cookie still sent on a direct request', 'yes',
     Cookies.Get('manual', ''));
+end;
+
+procedure TRequestSessionTests.Test45_GetHeadersAndParams;
+var
+  Response: TResponse;
+  Attempt: TRequestResult;
+begin
+  Response := FSession.Get('/get?page=2#top', [KV('X-Test-Header', 'once')],
+    [KV('q', 'a & b')]);
+  AssertEquals('once', Response.JSON.GetPath('headers.X-Test-Header').AsString);
+  AssertEquals('a & b', Response.JSON.GetPath('args.q').AsString);
+  AssertEquals('2', Response.JSON.GetPath('args.page').AsString);
+
+  Attempt := FSession.TryGetWithParams('/get', [KV('q', 'original')]);
+  AssertTrue(Attempt.OK);
+  AssertEquals('original', Attempt.Response.JSON.GetPath('args.q').AsString);
+  AssertEquals('test-value',
+    Attempt.Response.JSON.GetPath('headers.X-Test-Header').AsString);
+
+  Attempt := FSession.TryGet('/get', [KV('Accept', 'text/plain')]);
+  AssertEquals('text/plain', Attempt.Response.JSON.GetPath('headers.Accept').AsString);
+  Attempt := FSession.TryGet('/status/404', [], [KV('q', 'missing')]);
+  AssertTrue(Attempt.Success);
+  AssertFalse(Attempt.OK);
+  AssertEquals(404, Attempt.Response.StatusCode);
+end;
+
+procedure TRequestSessionTests.Test46_RetryAfterRedirect;
+var
+  OtherHost: string;
+  Response: TResponse;
+begin
+  if Pos('127.0.0.1', TestBaseURL) = 0 then
+    Exit;
+  OtherHost := StringReplace(TestBaseURL, '127.0.0.1', 'localhost', []);
+  FSession.Get(OtherHost + '/set-cookie?remote=only');
+  FSession.SetBearerToken('original');
+  FSession.SetRetry(1, 0);
+  Response := FSession.GetWithParams('/flaky', [
+    KV('key', 'redirect-' + IntToStr(GetTickCount64)), KV('mode', 'redirect'),
+    KV('to', OtherHost + '/status/503')]);
+  AssertEquals(200, Response.StatusCode);
+  AssertTrue('The redirect target cookie stays on its host',
+    Response.JSON.FindPath('headers.Cookie') = nil);
+  AssertEquals('The retry uses the original credentials', 'Bearer original',
+    Response.JSON.GetPath('headers.Authorization').AsString);
 end;
 
 initialization

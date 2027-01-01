@@ -154,7 +154,11 @@ if [[ "$leak_check" == true ]]; then
 fi
 
 set +e
-"$runner" "${runner_args[@]}"
+if [[ -n "$fixture_pid" ]]; then
+  "$python" -B "$repo_root/tests/with_tls.py" "$(native_path "$runner")" "${runner_args[@]}"
+else
+  "$runner" "${runner_args[@]}"
+fi
 status=$?
 set -e
 
