@@ -11,6 +11,7 @@ uses
   , Request.Test
   , Request.Compression.Test
   , Request.Encoding.Test
+  , Request.Redirect.Test
   , Request.TLS.Test
   , Request.Session.Test;
 

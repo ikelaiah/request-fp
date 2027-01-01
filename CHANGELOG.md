@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `Response.URL`, `History` and `IsRedirect` expose the final URL and
+  [redirect path](docs/Request.md#redirects). Use `Get(URL, False)` to
+  inspect one response or `SetRedirects` to configure stateless calls
+  or a session. The default remains 16 hops. Exceeding the configured
+  limit raises `ETooManyRedirects`.
 - `Response.Text`, `JSON` and `TryJSON` detect and decode character encodings
   for stateless and session requests. Inspect or override `Response.Encoding`
   when a server mislabels text. Byte and file APIs preserve the original
@@ -37,6 +42,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A 301 after POST and a 302 or 303 after any non-HEAD request now use
+  GET without a body. HEAD stays HEAD. A missing or empty `Location`
+  returns the redirect response without repeating the request.
 - Redirects remove explicit authorization and cookie headers on changes of
   scheme, host or effective port. Manual session cookies stay scoped to the
   initial origin throughout a redirect chain. Retries restore the original

@@ -59,7 +59,7 @@ On Linux:
 - `multipart_upload` — multipart fields and files
 - `file_download` — saving a response to disk
 - `streaming_download` — large download streamed to disk with a progress bar
-- `download_with_redirects` — redirect handling
+- `download_with_redirects` — inspect the first redirect, then stream the final file and print each hop. Start `python tests/http_fixture.py` from the repository root first.
 - `retry_on_error` — automatic retries, and a manual retry for POST
 - `typed_errors` — telling timeouts, network failures, and HTTP errors apart
 - `session_easy_get` — minimal session usage

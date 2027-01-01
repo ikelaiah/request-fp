@@ -18,6 +18,7 @@ const
   { Retries for GET, HEAD, PUT, and DELETE: count and first delay. }
   DEFAULT_RETRY_COUNT = 2;
   DEFAULT_RETRY_DELAY_MS = 250;
+  DEFAULT_MAX_REDIRECTS = 16;
   {$IFDEF DEBUG}
     DEBUG_MODE = True;
   {$ELSE}
@@ -35,6 +36,8 @@ type
   ECertificateError = class(ENetworkError);
   { Invalid or incomplete compressed response. Never retried. }
   EContentDecodingError = class(ERequestError);
+  { Following the next Location would exceed the configured limit. }
+  ETooManyRedirects = class(ERequestError);
 
   { Progress counts decoded bytes. Total is -1 for compressed responses
     or when the server sends no Content-Length. Raise an exception to cancel. }
@@ -49,6 +52,15 @@ type
     { Helper constructor for creating key-value pairs }
     class function Create(const AKey, AValue: string): TKeyValue; static;
   end;
+
+  { One followed redirect. Location is the server's value, NextURL is
+    the absolute destination. Intermediate bodies are not retained. }
+  TRedirect = record
+    Method, URL: string;
+    StatusCode: Integer;
+    Location, NextURL: string;
+  end;
+  TRedirectHistory = array of TRedirect;
 
   { Response record with automatic memory management }
   TResponse = record
@@ -67,6 +79,11 @@ type
     function GetJSON: TJSONData;
   public
     StatusCode: Integer;
+    { URL that returned this response and redirects followed to reach it. }
+    URL: string;
+    History: TRedirectHistory;
+    { A redirect status with a non-empty Location header. }
+    function IsRedirect: Boolean;
     
     { Source charset for Text and JSON. Assign '' to detect it again.
       Changing it invalidates any borrowed JSON value. }
@@ -413,6 +430,10 @@ type
     
     // Ergonomic overloads for procedural API
     class function Get(const URL: string): TResponse; static; overload;
+    { Override redirect following for this call only. }
+    class function Get(const URL: string; AllowRedirects: Boolean): TResponse; static; overload;
+    class function Get(const URL: string; const Headers, Params: array of TKeyValue;
+      AllowRedirects: Boolean): TResponse; static; overload;
     class function Get(const URL: string; const Headers: array of TKeyValue): TResponse; static; overload;
     class function GetWithParams(const URL: string; const Params: array of TKeyValue): TResponse; static;
     class function Post(const URL: string; const Data: string): TResponse; static; overload;
@@ -429,6 +450,9 @@ type
     class function PostJSON(const URL: string; const JSON: TJSONData; const Headers: array of TKeyValue): TResponse; static; overload;
     // Ergonomic overloads for TryGet and TryPost
     class function TryGet(const URL: string): TRequestResult; static; overload;
+    class function TryGet(const URL: string; AllowRedirects: Boolean): TRequestResult; static; overload;
+    class function TryGet(const URL: string; const Headers, Params: array of TKeyValue;
+      AllowRedirects: Boolean): TRequestResult; static; overload;
     class function TryGet(const URL: string; const Headers: array of TKeyValue): TRequestResult; static; overload;
     class function TryGetWithParams(const URL: string; const Params: array of TKeyValue): TRequestResult; static;
     class function TryPost(const URL: string; const Data: string): TRequestResult; static; overload;
@@ -528,6 +552,13 @@ type
     class procedure SetCABundle(const FilePath: string); static;
     class function GetCABundle: string; static;
 
+    { Follow up to 16 redirects by default. False returns the original 3xx.
+      With following enabled, exceeding MaxRedirects raises ETooManyRedirects. }
+    class procedure SetRedirects(AllowRedirects: Boolean;
+      MaxRedirects: Integer = DEFAULT_MAX_REDIRECTS); static;
+    class function GetAllowRedirects: Boolean; static;
+    class function GetMaxRedirects: Integer; static;
+
     { Automatic retries for all Http requests (default 2 retries, 250 ms
       first delay, doubling). Only GET, HEAD, PUT, and DELETE are retried,
       on network errors (excluding timeouts and certificate failures),
@@ -584,6 +615,8 @@ function TryParseHTTPDate(const S: string; out Value: TDateTime): Boolean;
 { Compares scheme, host and effective port of two absolute HTTP(S) URLs. }
 function SameHTTPOrigin(const Source, Dest: string): Boolean; overload;
 function SameHTTPOrigin(const A, B: TURI): Boolean; overload;
+{ Validate before assigning FPC's byte-sized redirect limit. }
+function CheckedRedirectLimit(Limit: Integer): Byte;
 { Remove explicit Authorization and Cookie headers on a change of origin.
   Reject HTTPS downgrades before FPC can resend any request data. }
 procedure DropAuthOnHostChange(Client: TFPHTTPClient; const Source,
@@ -631,6 +664,8 @@ var
   SSLInitialized: Boolean = False;
   GDefaultTimeout: Integer = 30000;
   GDefaultCABundle: string = '';
+  GAllowRedirects: Boolean = True;
+  GMaxRedirects: Byte = DEFAULT_MAX_REDIRECTS;
   GRetryCount: Integer = DEFAULT_RETRY_COUNT;
   GRetryDelay: Integer = DEFAULT_RETRY_DELAY_MS;
   GConnectTimeout: Integer = 3000;
@@ -951,12 +986,19 @@ begin
   Dest.FText := Source.FText;
   Dest.FUnsupportedCoding := Source.FUnsupportedCoding;
   Dest.StatusCode := Source.StatusCode;
+  Dest.URL := Source.URL;
+  Dest.History := System.Copy(Source.History);
   Dest.FJSON := nil; // Prevent double-free
 end;
 
 function TResponse.GetOK: Boolean;
 begin
   Result := IsSuccessStatus;
+end;
+
+function TResponse.IsRedirect: Boolean;
+begin
+  Result := TFPHTTPClient.IsRedirect(StatusCode) and (HeaderValue('Location') <> '');
 end;
 
 procedure TResponse.ResetDecoding;
@@ -1288,8 +1330,8 @@ begin
     if SameText(Name, 'Authorization') or SameText(Name, 'Cookie') then
       Client.RequestHeaders.Delete(Idx);
   end;
-  if SameText(ParseURI(Source).Protocol, 'https') and
-     not SameText(ParseURI(NextURL).Protocol, 'https') then
+  if SameText(ParseURI(Source, False).Protocol, 'https') and
+     not SameText(ParseURI(NextURL, False).Protocol, 'https') then
     raise ERequestError.Create('Refusing redirect from HTTPS to an insecure URL');
 end;
 
@@ -1451,6 +1493,14 @@ begin
   Result := ERequestError.Create('HTTP Request Error: ' + E.Message);
 end;
 
+function RedirectLocation(Client: TFPHTTPClient): string;
+begin
+  if Client.IsRedirect(Client.ResponseStatusCode) then
+    Result := Trim(Client.GetHeader(Client.ResponseHeaders, 'Location'))
+  else
+    Result := '';
+end;
+
 type
   { A single response path for buffered requests and downloads. Position
     tracks wire bytes for HTTP framing. Received counts only decoded bytes
@@ -1461,6 +1511,7 @@ type
     FTarget: TStream;
     FBuffered: TMemoryStream;
     FDecoder: TContentDecoder;
+    FFollowRedirects, FDiscardBody: Boolean;
     FUnsupportedCoding: Boolean;
     FWireBytes: Int64;
     FReceived: Int64;
@@ -1487,6 +1538,7 @@ constructor TResponseSink.Create(AClient: TFPHTTPClient; ATarget: TStream;
 begin
   inherited Create;
   FClient := AClient;
+  FFollowRedirects := AClient.AllowRedirect;
   FTarget := ATarget;
   FOnProgress := AOnProgress;
   FOnProgressEvent := AOnProgressEvent;
@@ -1514,8 +1566,12 @@ begin
   // Headers are available only once the HTTP client starts writing a body.
   if FWireBytes = 0 then
   begin
-    FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders,
-      @WriteDecoded, FUnsupportedCoding);
+    // Drain intermediate bodies for connection reuse without buffering,
+    // decompressing or reporting them as part of the final download.
+    FDiscardBody := FFollowRedirects and (RedirectLocation(FClient) <> '');
+    if not FDiscardBody then
+      FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders,
+        @WriteDecoded, FUnsupportedCoding);
     if Assigned(FDecoder) then
       FTotal := -1
     else
@@ -1523,6 +1579,7 @@ begin
         TFPHTTPClient.GetHeader(FClient.ResponseHeaders, 'Content-Length'), -1);
   end;
   Inc(FWireBytes, Count);
+  if FDiscardBody then Exit;
   if Assigned(FDecoder) then
     FDecoder.Write(Buffer, Count)
   else
@@ -1634,25 +1691,103 @@ begin
       [Received, Expected]);
 end;
 
+function ResolveRedirect(const Source, Location: string): string;
+var
+  URI: TURI;
+begin
+  Result := Location;
+  if not IsAbsoluteURI(Location) then
+  begin
+    // URIParser decodes escapes while resolving a path. Protect encoded
+    // separators such as %2F and %26 so they keep their original meaning.
+    if not ResolveRelativeURI(StringReplace(Source, '%', '%25', [rfReplaceAll]),
+      StringReplace(Location, '%', '%25', [rfReplaceAll]), Result) then
+      raise ERequestError.Create('Cannot resolve redirect location');
+    Result := StringReplace(Result, '%25', '%', [rfReplaceAll]);
+  end;
+  URI := ParseURI(Result, False);
+  if (URI.Host = '') or not (SameText(URI.Protocol, 'http') or
+     SameText(URI.Protocol, 'https')) then
+    raise ERequestError.Create('Invalid HTTP redirect destination');
+end;
+
+procedure PrepareRedirect(Client: TFPHTTPClient; var Method: string);
+var
+  I: Integer;
+  Name: string;
+begin
+  if SameText(Method, 'HEAD') then Exit;
+  case Client.ResponseStatusCode of
+    301: if not SameText(Method, 'POST') then Exit;
+    307, 308: Exit;
+  end;
+  // POST on 301 and any non-HEAD request on 302 or 303 become a bodyless GET.
+  Method := 'GET';
+  Client.RequestBody := nil;
+  for I := Client.RequestHeaders.Count - 1 downto 0 do
+  begin
+    Name := Trim(Client.RequestHeaders.Names[I]);
+    if SameText(Name, 'Content-Type') or SameText(Name, 'Content-Length') or
+       SameText(Name, 'Transfer-Encoding') then
+      Client.RequestHeaders.Delete(I);
+  end;
+end;
+
+{ One attempt starts at the original URL, even after a retry. Let FPC
+  handle one exchange at a time so we can decide what to send on each hop. }
+procedure FollowRedirects(Client: TFPHTTPClient; Sink: TResponseSink;
+  var Method, URL: string; out History: TRedirectHistory);
+var
+  Hop: TRedirect;
+  N: Integer;
+begin
+  History := nil;
+  repeat
+    Sink.Reset;
+    if Assigned(Client.RequestBody) then
+      Client.RequestBody.Position := 0;
+    Client.HTTPMethod(Method, URL, Sink, []);
+    if not Sink.FFollowRedirects or Client.Terminated then Exit;
+    Hop.Location := RedirectLocation(Client);
+    if Hop.Location = '' then Exit;
+    N := Length(History);
+    if N >= Client.MaxRedirects then
+      raise ETooManyRedirects.CreateFmt('Exceeded redirect limit of %d',
+        [Client.MaxRedirects]);
+    Hop.URL := URL;
+    Hop.Method := Method;
+    Hop.StatusCode := Client.ResponseStatusCode;
+    Hop.NextURL := ResolveRedirect(URL, Hop.Location);
+    if Assigned(Client.OnRedirect) then
+      Client.OnRedirect(Client, URL, Hop.NextURL);
+    if Hop.NextURL = '' then Exit;
+    SetLength(History, N + 1);
+    History[N] := Hop;
+    PrepareRedirect(Client, Method);
+    URL := Hop.NextURL;
+  until False;
+end;
+
 function RunRequest(Client: TFPHTTPClient; const Method, URL: string;
   Body: TStream; Sink: TResponseSink): TResponse;
 var
   PreviousHandler: TGetSocketHandlerEvent;
   StartTick: QWord;
+  CurrentMethod: string;
 begin
   StartTick := GetTickCount64;
   try
-    if Assigned(Body) then
-      Body.Position := 0;
-    Sink.Reset;
+    CurrentMethod := Method;
+    Result.URL := URL;
     PreviousHandler := Client.OnGetSocketHandler;
     Client.OnGetSocketHandler := @GRequestGuard.GetSocketHandler;
+    Client.AllowRedirect := False;
     Client.RequestBody := Body;
     try
-      // Accept any status. The sink also decodes HTTP error bodies.
-      Client.HTTPMethod(Method, URL, Sink, []);
+      FollowRedirects(Client, Sink, CurrentMethod, Result.URL, Result.History);
     finally
       Client.RequestBody := nil;
+      Client.AllowRedirect := Sink.FFollowRedirects;
       Client.OnGetSocketHandler := PreviousHandler;
     end;
     // FPC returns status 0 when the server closes without a response.
@@ -1662,7 +1797,7 @@ begin
     Result.StatusCode := Client.ResponseStatusCode;
     Result.FHeaders := Client.ResponseHeaders.Text;
     if Result.OK then
-      CheckResponseLength(Client, Method, Sink.WireBytes);
+      CheckResponseLength(Client, CurrentMethod, Sink.WireBytes);
     Sink.Finish;
     Result.SetContent(ReadBodyBytes(Sink.Buffered));
     Result.FUnsupportedCoding := Sink.FUnsupportedCoding;
@@ -1803,13 +1938,14 @@ begin
 end;
 
 function NewClient(const DefaultContentType: string;
-  const Headers: array of TKeyValue): TFPHTTPClient;
+  const Headers: array of TKeyValue; AllowRedirects: Boolean): TFPHTTPClient;
 var
   I: Integer;
 begin
   Result := TRequestHTTPClient.Create(nil);
   TRequestHTTPClient(Result).CABundle := GDefaultCABundle;
-  Result.AllowRedirect := True;
+  Result.AllowRedirect := AllowRedirects;
+  Result.MaxRedirects := GMaxRedirects;
   Result.OnRedirect := @GRequestGuard.HandleRedirect;
   Result.IOTimeout := GDefaultTimeout;
   Result.ConnectTimeout := GConnectTimeout;
@@ -1830,11 +1966,11 @@ end;
 
 function SendStream(const Method, URL: string; Body: TStream;
   const DefaultContentType: string; const Headers: array of TKeyValue;
-  const Params: array of TKeyValue): TResponse;
+  const Params: array of TKeyValue; AllowRedirects: Boolean): TResponse;
 var
   Client: TFPHTTPClient;
 begin
-  Client := NewClient(DefaultContentType, Headers);
+  Client := NewClient(DefaultContentType, Headers, AllowRedirects);
   try
     Result := ExecuteRequest(Client, Method, AppendQueryParams(URL, Params),
       Body, GRetryCount, GRetryDelay);
@@ -1851,7 +1987,7 @@ var
 begin
   if Target = nil then
     raise ERequestError.Create('Stream cannot be nil');
-  Client := NewClient('', Headers);
+  Client := NewClient('', Headers, GAllowRedirects);
   try
     Result := ExecuteRequest(Client, 'GET', AppendQueryParams(URL, Params),
       nil, Target, OnProgress, OnProgressEvent, GRetryCount, GRetryDelay);
@@ -1888,7 +2024,8 @@ begin
   else
     Body := nil;
   try
-    Result := SendStream(Method, URL, Body, DefaultContentType, Headers, Params);
+    Result := SendStream(Method, URL, Body, DefaultContentType, Headers, Params,
+      GAllowRedirects);
   finally
     Body.Free;
   end;
@@ -1911,6 +2048,8 @@ begin
   R.Error := E.Message;
   R.Response.SetContent('');
   R.Response.FHeaders := '';
+  R.Response.URL := '';
+  R.Response.History := nil;
   R.Response.StatusCode := 0;
 end;
 
@@ -2142,6 +2281,29 @@ begin
   GDefaultTimeout := Milliseconds;
 end;
 
+function CheckedRedirectLimit(Limit: Integer): Byte;
+begin
+  if (Limit < 0) or (Limit > High(Byte)) then
+    raise ERequestError.Create('Redirect limit must be between 0 and 255');
+  Result := Limit;
+end;
+
+class procedure THttp.SetRedirects(AllowRedirects: Boolean; MaxRedirects: Integer);
+begin
+  GMaxRedirects := CheckedRedirectLimit(MaxRedirects);
+  GAllowRedirects := AllowRedirects;
+end;
+
+class function THttp.GetAllowRedirects: Boolean;
+begin
+  Result := GAllowRedirects;
+end;
+
+class function THttp.GetMaxRedirects: Integer;
+begin
+  Result := GMaxRedirects;
+end;
+
 class procedure THttp.SetRetry(MaxRetries, BaseDelayMS: Integer);
 begin
   if MaxRetries < 0 then
@@ -2190,7 +2352,13 @@ end;
 
 class function THttp.Get(const URL: string; const Headers: array of TKeyValue; const Params: array of TKeyValue): TResponse;
 begin
-  Result := SendText('GET', URL, '', False, '', Headers, Params);
+  Result := Get(URL, Headers, Params, GAllowRedirects);
+end;
+
+class function THttp.Get(const URL: string; const Headers, Params: array of TKeyValue;
+  AllowRedirects: Boolean): TResponse;
+begin
+  Result := SendStream('GET', URL, nil, '', Headers, Params, AllowRedirects);
 end;
 
 class function THttp.Post(const URL: string; const Data: string; const Headers: array of TKeyValue; const Params: array of TKeyValue): TResponse;
@@ -2245,7 +2413,7 @@ var
 begin
   Body := BuildMultipartBody(Fields, Files, ContentType);
   try
-    Result := SendStream('POST', URL, Body, ContentType, Headers, Params);
+    Result := SendStream('POST', URL, Body, ContentType, Headers, Params, GAllowRedirects);
   finally
     Body.Free;
   end;
@@ -2255,8 +2423,14 @@ end;
 
 class function THttp.TryGet(const URL: string; const Headers: array of TKeyValue; const Params: array of TKeyValue): TRequestResult;
 begin
+  Result := TryGet(URL, Headers, Params, GAllowRedirects);
+end;
+
+class function THttp.TryGet(const URL: string; const Headers, Params: array of TKeyValue;
+  AllowRedirects: Boolean): TRequestResult;
+begin
   try
-    Result.Response := Get(URL, Headers, Params);
+    Result.Response := Get(URL, Headers, Params, AllowRedirects);
     Result.Success := True;
     Result.Error := '';
   except
@@ -2380,6 +2554,16 @@ begin
 end;
 
 { Short overloads }
+
+class function THttp.Get(const URL: string; AllowRedirects: Boolean): TResponse;
+begin
+  Result := Get(URL, [], [], AllowRedirects);
+end;
+
+class function THttp.TryGet(const URL: string; AllowRedirects: Boolean): TRequestResult;
+begin
+  Result := TryGet(URL, [], [], AllowRedirects);
+end;
 
 class function THttp.Get(const URL: string): TResponse;
 begin

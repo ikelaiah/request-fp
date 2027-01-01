@@ -47,8 +47,10 @@ on a session sends `/items?page=1&q=a%20b`. The fragment stays local.
 
 ```pascal
 Http.Get(URL)
+Http.Get(URL, AllowRedirects)
 Http.Get(URL, Headers)
 Http.Get(URL, Headers, Params)
+Http.Get(URL, Headers, Params, AllowRedirects)
 Http.GetWithParams(URL, Params)
 ```
 
@@ -234,6 +236,92 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 - A file that cannot be opened raises `ERequestError`.
 - Files are streamed from disk while sending, so large uploads use little
   memory. They are opened before the request starts and closed when it ends.
+
+### Redirects
+
+`Http` and `THttpSession` follow up to 16 redirects by default, including
+for HEAD and downloads. Read `Response.URL` for the final address. To see
+how you got there, walk `Response.History` from oldest to newest.
+
+Try this with the [local server](getting-started.md#1-start-the-local-server).
+Save it as `redirects.pas` and compile it with `fpc -Fusrc redirects.pas`.
+
+```pascal
+program redirects;
+
+{$mode objfpc}{$H+}
+
+uses Request;
+
+var
+  R: TResponse;
+  Hop: TRedirect;
+begin
+  R := Http.Get('http://127.0.0.1:18080/redirect/2');
+  for Hop in R.History do
+    WriteLn(Hop.StatusCode, '  ', Hop.Method, ' ', Hop.URL);
+  WriteLn(R.StatusCode, '  ', R.URL, '  ', R.Text);
+end.
+```
+
+```text
+302  GET http://127.0.0.1:18080/redirect/2
+302  GET http://127.0.0.1:18080/redirect/1
+200  http://127.0.0.1:18080/health  ok
+```
+
+Each `TRedirect` stores the request's `Method` and `URL`, the response's
+`StatusCode`, the original `Location` header and the resolved `NextURL`.
+For example, the first hop above has `Location = '1'` and
+`NextURL = 'http://127.0.0.1:18080/redirect/1'`. History excludes the final
+response and intermediate bodies. A direct response has an empty history.
+URLs can contain sensitive query parameters. Redact them before logging.
+
+**Inspect a redirect.** Pass `False` to `Get` or `TryGet` to stop at the
+first response. Its headers and body are available as usual.
+
+```pascal
+R := Http.Get(URL, False);
+if R.IsRedirect then
+  WriteLn(R.HeaderValue('Location'));
+
+// Headers and query parameters work with the same per-call override.
+R := Http.Get(URL, [KV('Accept', 'text/plain')], [KV('page', '1')], False);
+```
+
+For a stopped 302, `TryGet` returns `Success = True` and `OK = False`.
+`IsRedirect` requires a status in the table below and a non-empty
+`Location`. A missing or empty location ends the chain.
+
+**Set a policy for all methods.** `Http.SetRedirects` affects subsequent
+stateless requests. [Sessions](Request.Session.md#redirects) have their own
+settings. Passing a Boolean to `Get` or `TryGet` overrides only the follow
+setting for that call.
+
+```pascal
+Http.SetRedirects(True, 5);  // allow at most five hops
+Http.SetRedirects(False);    // return the first response
+Http.SetRedirects(True);     // restore the default of 16
+```
+
+`Http.GetAllowRedirects` and `Http.GetMaxRedirects` report the settings.
+Limits range from 0 to 255. With following enabled, a limit of zero raises
+`ETooManyRedirects` on the first redirect. Exceeding the limit never
+triggers a retry. A `Try*` call returns `Success = False`, status zero and
+the error message. If a network or status retry occurs, history describes
+only the final attempt.
+
+| Status | Next request |
+| --- | --- |
+| 301 | POST becomes GET. Other methods keep their body and method. |
+| 302, 303 | HEAD stays HEAD. Other methods use GET without a body. |
+| 307, 308 | Keep the method and replay the body, including uploads. |
+
+Switching to GET removes `Content-Type`, `Content-Length` and `Transfer-Encoding`.
+A change of scheme, host or effective port drops explicit `Authorization`
+and `Cookie` headers. HTTPS downgrades are refused. A 307 or 308 can send
+your upload to another origin. Disable redirects before sending sensitive
+data if you need to inspect the target.
 
 ### Response compression
 
@@ -479,6 +567,8 @@ else
 
 ```pascal
 StatusCode: Integer
+URL: string
+History: TRedirectHistory
 Encoding: string
 Text: string
 JSON: TJSONData
@@ -489,12 +579,15 @@ function HeaderValue(const Name: string): string;
 function HeaderValues(const Name: string): TStringArray;
 function HeaderNames: TStringArray;
 function IsSuccessStatus: Boolean;
+function IsRedirect: Boolean;
 procedure RaiseForStatus;
 procedure SaveToFile(const FilePath: string);
 procedure SaveToStream(Stream: TStream);
 function Bytes: TBytes;
 ```
 
+- [`URL`, `History` and `IsRedirect`](#redirects) describe the final URL,
+  the hops followed and whether this response points to a new location.
 - [`Encoding` and `Text`](#response-text) expose the source charset and
   the decoded UTF-8 string. Assign `Encoding := ''` to restore detection.
 - `JSON` lazily parses `Text`. An empty body returns `nil`; a non-empty invalid
@@ -547,6 +640,7 @@ Stateless methods separate transport success from HTTP status:
   - `ENetworkError` (parent of both) for other connection, DNS,
     socket, or TLS failures;
   - `EContentDecodingError` for invalid compressed data or a decoding limit
+  - `ETooManyRedirects` when following another redirect would exceed the limit
   - plain `ERequestError` for other request errors.
 - A server response such as 404 or 500 is returned as `TResponse`.
 - Call `Response.RaiseForStatus` if your application wants non-2xx responses

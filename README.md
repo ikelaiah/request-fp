@@ -59,6 +59,8 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Search | `requests.get(url, params={'q': term})` | `Http.GetWithParams(URL, [KV('q', Term)])` |
 | Send JSON | `requests.post(url, json=data)` | `Http.PostJSON(URL, Data)` |
 | Inspect an answer | `r.status_code`, `r.text`, `r.json()` | `R.StatusCode`, `R.Text`, `R.JSON` |
+| Trace redirects | `r.history`, `r.url` | `R.History`, `R.URL` |
+| Stop at the first redirect | `requests.get(url, allow_redirects=False)` | `Http.Get(URL, False)` |
 | Check or override the charset | `r.encoding = 'windows-1252'` | `R.Encoding := 'windows-1252'` |
 | Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
 | Verify HTTPS | Enabled by default | Enabled by default |
@@ -98,6 +100,24 @@ Response := Http.Get('https://api.example.com/search',
 
 The second array is headers and the third is query parameters.
 `TKeyValue.Create(...)` remains available for existing code.
+
+### Redirects
+
+Both APIs follow up to 16 redirects by default. `Response.URL` is the final
+URL. `Response.History` lists the redirects in the order they happened.
+
+```pascal
+Response := Http.Get(URL);
+WriteLn(Length(Response.History), ' redirects to ', Response.URL);
+
+Response := Http.Get(URL, False);  // inspect the first response
+if Response.IsRedirect then
+  WriteLn(Response.HeaderValue('Location'));
+```
+
+Use `Session.SetRedirects(True, 5)` to limit a session to five hops.
+See [redirects](docs/Request.md#redirects) for a runnable example, method
+changes and how to handle a redirect loop.
 
 ### Form data
 
@@ -340,10 +360,14 @@ Http.PostMultipart(URL, Fields, Files)
 Http.Download(URL, FilePath)
 Http.GetToStream(URL, Stream)
 Http.SetTimeout(10000)
+Http.SetRedirects(True, 5)
 Http.SetRetry(2, 250)   // default; SetRetry(0, 0) disables
 
 // Response
 Response.StatusCode
+Response.URL
+Response.History
+Response.IsRedirect
 Response.Encoding
 Response.Text
 Response.Bytes

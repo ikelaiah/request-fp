@@ -129,6 +129,8 @@ type
     FTimeout: Integer;
     FRetryCount: Integer;
     FRetryDelay: Integer;
+    FAllowRedirects: Boolean;
+    FMaxRedirects: Byte;
     FConnectTimeout: Integer;
     FProxyHost: string;
     FProxyPort: Integer;
@@ -144,7 +146,7 @@ type
       into Target. }
     function DoRequest(const Method, URL: string; Body: TStream;
       const ContentType: string; const Headers: array of TKeyValue;
-      const Params: array of TKeyValue; Target: TStream = nil;
+      const Params: array of TKeyValue; AllowRedirects: Boolean; Target: TStream = nil;
       OnProgress: TProgressProc = nil;
       OnProgressEvent: TProgressEvent = nil): TResponse;
     function DoStreamGet(const URL: string; Target: TStream;
@@ -166,6 +168,10 @@ type
 
     { Performs a HTTP GET request }
     function Get(const URL: string): TResponse; overload;
+    { Override this session's redirect setting for one GET. }
+    function Get(const URL: string; AllowRedirects: Boolean): TResponse; overload;
+    function Get(const URL: string; const Headers, Params: array of TKeyValue;
+      AllowRedirects: Boolean): TResponse; overload;
     { GET with extra headers for this request only }
     function Get(const URL: string; const Headers: array of TKeyValue): TResponse; overload;
     { Like Http.Get, headers come first and query parameters second. }
@@ -205,6 +211,9 @@ type
 
     { Exception-free variants. Success means a response was received. }
     function TryGet(const URL: string): TRequestResult; overload;
+    function TryGet(const URL: string; AllowRedirects: Boolean): TRequestResult; overload;
+    function TryGet(const URL: string; const Headers, Params: array of TKeyValue;
+      AllowRedirects: Boolean): TRequestResult; overload;
     function TryGet(const URL: string; const Headers: array of TKeyValue): TRequestResult; overload;
     function TryGet(const URL: string; const Headers, Params: array of TKeyValue): TRequestResult; overload;
     function TryGetWithParams(const URL: string; const Params: array of TKeyValue): TRequestResult;
@@ -262,6 +271,11 @@ type
     { Retries for this session; same rules as THttp.SetRetry (default 2
       retries, 250 ms first delay). SetRetry(0, 0) disables. }
     procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
+    { Redirect policy for this session, independent of Http.SetRedirects. }
+    procedure SetRedirects(AllowRedirects: Boolean;
+      MaxRedirects: Integer = DEFAULT_MAX_REDIRECTS);
+    property AllowRedirects: Boolean read FAllowRedirects;
+    property MaxRedirects: Byte read FMaxRedirects;
     { Connect timeout in milliseconds (default 3000; 0 = system default). }
     procedure SetConnectTimeout(Timeout: Integer);
     { HTTP proxy for http:// requests; see THttp.SetProxy. SetProxy('', 0)
@@ -295,8 +309,8 @@ const
 type
   PCookieJar = ^TCookieJar;
 
-  { The session owns the cookie jar. Each HTTPMethod call starts a new
-    attempt, including retries after a redirect. }
+  { The session owns the cookie jar. The initial origin stays fixed across
+    redirects so manual cookies cannot travel to another origin. }
   TSessionHTTPClient = class(TRequestHTTPClient)
   private
     FInitialURL: string;
@@ -314,9 +328,6 @@ type
     function AllowHeader(var AHeader: string): Boolean; override;
   public
     CookieJar: PCookieJar;
-    CurrentURL: string;
-    procedure HTTPMethod(const AMethod, AURL: string; Stream: TStream;
-      const AllowedResponseCodes: array of Integer); override;
   end;
 
 procedure ApplySetCookieHeaders(var Cookies: TCookieJar; Headers: TStrings;
@@ -374,7 +385,7 @@ begin
     Exit(False);
   if HeadersOnly or (ResponseStatusCode = 204) or (ResponseStatusCode = 304) then
     Exit(True);
-  // FPC can leave redirect bodies and chunk trailers unread. Only retain
+  // FPC can leave chunk trailers unread. Only retain
   // a connection when the message boundary is known and fully consumed.
   if ResponseHeaders.IndexOfName('Transfer-Encoding') >= 0 then
     Exit(False);
@@ -415,15 +426,6 @@ begin
   end;
 end;
 
-procedure TSessionHTTPClient.HTTPMethod(const AMethod, AURL: string;
-  Stream: TStream; const AllowedResponseCodes: array of Integer);
-begin
-  FInitialURL := AURL;
-  CurrentURL := AURL;
-  OnRedirect := @HandleRedirect;
-  inherited HTTPMethod(AMethod, AURL, Stream, AllowedResponseCodes);
-end;
-
 { Suppress the empty Cookie header FPC emits for an empty list. }
 function TSessionHTTPClient.AllowHeader(var AHeader: string): Boolean;
 var
@@ -439,14 +441,11 @@ end;
 procedure TSessionHTTPClient.HandleRedirect(Sender: TObject;
   const ASrc: string; var ADest: string);
 var
-  NextURL, CookieStr: string;
+  CookieStr: string;
   Idx: Integer;
 begin
   ApplySetCookieHeaders(CookieJar^, ResponseHeaders, ASrc);
-  NextURL := ADest;
-  if not IsAbsoluteURI(NextURL) then
-    ResolveRelativeURI(ASrc, ADest, NextURL);
-  DropAuthOnHostChange(Self, ASrc, NextURL);
+  DropAuthOnHostChange(Self, ASrc, ADest);
   // FPC would resend only the redirect response's cookies; send ours instead.
   Cookies.Clear;
 
@@ -454,8 +453,7 @@ begin
   if Idx >= 0 then
     RequestHeaders.Delete(Idx);
 
-  CurrentURL := NextURL;
-  CookieStr := CookieJar^.HeaderFor(NextURL, SameHTTPOrigin(FInitialURL, NextURL));
+  CookieStr := CookieJar^.HeaderFor(ADest, SameHTTPOrigin(FInitialURL, ADest));
   if CookieStr <> '' then
     AddHeader('Cookie', CookieStr);
 end;
@@ -466,6 +464,8 @@ begin
   R.Error := E.Message;
   R.Response.SetContent('');
   R.Response.SetHeadersText('');
+  R.Response.URL := '';
+  R.Response.History := nil;
   R.Response.StatusCode := 0;
 end;
 
@@ -601,6 +601,8 @@ begin
   Dest.FTimeout := Source.FTimeout;
   Dest.FRetryCount := Source.FRetryCount;
   Dest.FRetryDelay := Source.FRetryDelay;
+  Dest.FAllowRedirects := Source.FAllowRedirects;
+  Dest.FMaxRedirects := Source.FMaxRedirects;
   Dest.FConnectTimeout := Source.FConnectTimeout;
   Dest.FProxyHost := Source.FProxyHost;
   Dest.FProxyPort := Source.FProxyPort;
@@ -658,7 +660,6 @@ begin
       Exit;
     end;
   Result := TSessionHTTPClient.Create(nil);
-  Result.AllowRedirect := True;
 end;
 
 procedure THttpSession.ReturnToPool(Client: TFPHTTPClient);
@@ -678,7 +679,6 @@ begin
   TrimPool(FPoolSize - 1);
   // Release request state and the borrowed jar before storing the socket.
   C.FInitialURL := '';
-  C.CurrentURL := '';
   C.CookieJar := nil;
   C.RequestHeaders.Clear;
   C.ResponseHeaders.Clear;
@@ -1005,7 +1005,7 @@ end;
 
 function THttpSession.DoRequest(const Method, URL: string; Body: TStream;
   const ContentType: string; const Headers: array of TKeyValue;
-  const Params: array of TKeyValue; Target: TStream;
+  const Params: array of TKeyValue; AllowRedirects: Boolean; Target: TStream;
   OnProgress: TProgressProc; OnProgressEvent: TProgressEvent): TResponse;
 var
   Client: TSessionHTTPClient;
@@ -1018,6 +1018,10 @@ begin
   Client := TSessionHTTPClient(AcquireClient(FullURL));
   try
     Client.CABundle := FCABundle;
+    Client.FInitialURL := FullURL;
+    Client.AllowRedirect := AllowRedirects;
+    Client.MaxRedirects := FMaxRedirects;
+    Client.OnRedirect := @Client.HandleRedirect;
     SetupRequest(Client, FullURL);
     if ContentType <> '' then
       Client.AddHeader('Content-Type', ContentType);
@@ -1031,7 +1035,7 @@ begin
     else
       Result := ExecuteRequest(Client, Method, FullURL, Body, FRetryCount,
         FRetryDelay);
-    ApplySetCookieHeaders(FCookies, Client.ResponseHeaders, Client.CurrentURL);
+    ApplySetCookieHeaders(FCookies, Client.ResponseHeaders, Result.URL);
     if Client.Connected and (Generation = FPoolGeneration) and (FPoolSize > 0) then
     begin
       ReturnToPool(Client);
@@ -1047,7 +1051,7 @@ function THttpSession.DoStreamGet(const URL: string; Target: TStream;
 begin
   if Target = nil then
     raise ERequestError.Create('Stream cannot be nil');
-  Result := DoRequest('GET', URL, nil, '', [], [], Target, OnProgress,
+  Result := DoRequest('GET', URL, nil, '', [], [], FAllowRedirects, Target, OnProgress,
     OnProgressEvent);
 end;
 
@@ -1079,12 +1083,17 @@ begin
     Stream := nil;
   try
     if HasBody then
-      Result := DoRequest(Method, URL, Stream, ContentType, Headers, Params)
+      Result := DoRequest(Method, URL, Stream, ContentType, Headers, Params, FAllowRedirects)
     else
-      Result := DoRequest(Method, URL, nil, '', Headers, Params);
+      Result := DoRequest(Method, URL, nil, '', Headers, Params, FAllowRedirects);
   finally
     Stream.Free;
   end;
+end;
+
+function THttpSession.Get(const URL: string; AllowRedirects: Boolean): TResponse;
+begin
+  Result := Get(URL, [], [], AllowRedirects);
 end;
 
 function THttpSession.Get(const URL: string): TResponse;
@@ -1101,7 +1110,13 @@ end;
 function THttpSession.Get(const URL: string;
   const Headers, Params: array of TKeyValue): TResponse;
 begin
-  Result := Send('GET', URL, '', '', Headers, Params);
+  Result := Get(URL, Headers, Params, FAllowRedirects);
+end;
+
+function THttpSession.Get(const URL: string; const Headers, Params: array of TKeyValue;
+  AllowRedirects: Boolean): TResponse;
+begin
+  Result := DoRequest('GET', URL, nil, '', Headers, Params, AllowRedirects);
 end;
 
 function THttpSession.GetWithParams(const URL: string;
@@ -1170,7 +1185,7 @@ var
 begin
   Body := BuildMultipartBody(Fields, Files, ContentType);
   try
-    Result := DoRequest('POST', URL, Body, ContentType, [], []);
+    Result := DoRequest('POST', URL, Body, ContentType, [], [], FAllowRedirects);
   finally
     Body.Free;
   end;
@@ -1208,6 +1223,24 @@ end;
 
 // Exception-free variants
 
+function THttpSession.TryGet(const URL: string; AllowRedirects: Boolean): TRequestResult;
+begin
+  Result := TryGet(URL, [], [], AllowRedirects);
+end;
+
+function THttpSession.TryGet(const URL: string; const Headers, Params: array of TKeyValue;
+  AllowRedirects: Boolean): TRequestResult;
+begin
+  try
+    Result.Response := Get(URL, Headers, Params, AllowRedirects);
+    Result.Success := True;
+    Result.Error := '';
+  except
+    on E: Exception do
+      SetTryFailure(Result, E);
+  end;
+end;
+
 function THttpSession.TryGet(const URL: string): TRequestResult;
 begin
   Result := TryGet(URL, [], []);
@@ -1228,7 +1261,7 @@ end;
 function THttpSession.TryGet(const URL: string;
   const Headers, Params: array of TKeyValue): TRequestResult;
 begin
-  Result := TrySend('GET', URL, '', '', Headers, Params);
+  Result := TryGet(URL, Headers, Params, FAllowRedirects);
 end;
 
 function THttpSession.TryPost(const URL: string; const Body: string;
@@ -1532,6 +1565,12 @@ begin
   SetHeader('Authorization', KVBearer(Token).Value);
 end;
 
+procedure THttpSession.SetRedirects(AllowRedirects: Boolean; MaxRedirects: Integer);
+begin
+  FMaxRedirects := CheckedRedirectLimit(MaxRedirects);
+  FAllowRedirects := AllowRedirects;
+end;
+
 procedure THttpSession.SetRetry(MaxRetries, BaseDelayMS: Integer);
 begin
   if MaxRetries < 0 then
@@ -1577,6 +1616,7 @@ begin
   FTimeout := 30000;
   FRetryCount := DEFAULT_RETRY_COUNT;
   FRetryDelay := DEFAULT_RETRY_DELAY_MS;
+  SetRedirects(True);
   FConnectTimeout := 3000;
   FProxyHost := '';
   FProxyPort := 0;
