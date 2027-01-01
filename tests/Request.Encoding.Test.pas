@@ -52,6 +52,8 @@ begin
   AssertEquals('iso-8859-1', R.Encoding);
   AssertBytes(Cafe, R.Text);
   AssertEquals(CP_UTF8, StringCodePage(R.Text));
+  AssertEquals('Already decoded text must be percent-encoded once',
+    'name=caf%C3%A9', EncodeFormFields([KV('name', R.Text)]));
   Data := R.Bytes;
   AssertEquals(4, Length(Data));
   AssertEquals($E9, Data[3]);

@@ -659,12 +659,13 @@ end;
   
 function EncodeURIComponent(const S: string): string;
 var
-  Bytes: RawByteString;
+  Bytes: UTF8String;
   I: SizeInt;
   B: Byte;
 begin
-  // Convert to UTF-8 bytes explicitly
-  Bytes := UTF8Encode(S);
+  // Keep UTF-8 input intact. UTF8Encode would round-trip it through the
+  // system Unicode manager, which can interpret each byte as a character.
+  Bytes := S;
   Result := '';
   for I := 1 to Length(Bytes) do
   begin
