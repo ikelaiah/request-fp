@@ -5,7 +5,7 @@ unit Request.TLS;
 interface
 
 uses
-  SysUtils, fphttpclient, opensslsockets, Request.Proxy;
+  SysUtils, fphttpclient, opensslsockets, Request.Proxy, Request.Digest;
 
 type
   { Raised internally and mapped to ECertificateError by Request. }
@@ -19,6 +19,10 @@ type
   public
     CABundle: string;
     Tunnel: TConnectTarget;
+    RequestDigest: TDigestAuth;
+    Digest: PDigestAuth; // Borrows either RequestDigest or the session's state.
+    function RequestTarget(const URL: string): string;
+    procedure PrepareDigestRetry(const URL: string); virtual;
   end;
 
   TVerifiedSocketHandler = class(TOpenSSLSocketHandler)
@@ -35,7 +39,7 @@ type
 implementation
 
 uses
-  ctypes, dynlibs, ssockets, sockets, openssl
+  ctypes, dynlibs, ssockets, sockets, openssl, URIParser
   {$IFDEF WINDOWS}, JwaWinCrypt{$ENDIF};
 
 {$IF DEFINED(WINDOWS) OR DEFINED(DARWIN)}
@@ -294,6 +298,16 @@ begin
     if LoadDefaults(Context) <> 1 then
       raise ETLSVerificationError.Create('cannot load the system CA certificates');
   end;
+end;
+
+function TRequestHTTPClient.RequestTarget(const URL: string): string;
+begin
+  Result := GetServerURL(ParseURI(URL, False));
+end;
+
+procedure TRequestHTTPClient.PrepareDigestRetry(const URL: string);
+begin
+  // Stateless requests use FPC's response cookies. Sessions have a cookie jar.
 end;
 
 procedure TRequestHTTPClient.ConnectToServer(const AHost: string; APort: Integer;

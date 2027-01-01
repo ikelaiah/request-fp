@@ -58,7 +58,9 @@ type
   TKeyValue = record
     Key: string;
     Value: string;
-    
+  private
+    FDigestUser, FDigestPassword: string;
+  public
     { Helper constructor for creating key-value pairs }
     class function Create(const AKey, AValue: string): TKeyValue; static;
   end;
@@ -634,16 +636,24 @@ type
 function KV(const Key, Value: string): TKeyValue;
 { Authorization header for HTTP Basic auth. }
 function KVBasic(const UserName, Password: string): TKeyValue;
+{ Answer a server's Digest challenge. Pass this helper in Headers only. }
+function KVDigest(const UserName, Password: string): TKeyValue;
 { Authorization header for a bearer token. }
 function KVBearer(const Token: string): TKeyValue;
 
-{ Loads OpenSSL if it is not loaded yet. HTTPS requests call this
+{ Loads OpenSSL if it is not loaded yet. HTTPS and Digest call this
   automatically; call it at startup to fail fast on a missing OpenSSL.
   Raises ERequestError with setup hints on failure. }
 procedure EnsureSSL;
 
 { Building blocks shared with Request.Session. Applications normally use
   Http or THttpSession instead. }
+
+{ Apply per-call headers, including a possible authentication override. }
+procedure ApplyRequestHeaders(Client: TFPHTTPClient;
+  const Headers: array of TKeyValue; Replace: Boolean);
+{ Check the user name before changing authentication settings. }
+procedure ValidateDigestUser(const UserName: string);
 
 { Runs one request on Client (any status is returned) and maps transport
   failures to ERequestError, ENetworkError, or ETimeoutError. Retries as
@@ -695,7 +705,7 @@ implementation
 
 uses
   ssockets, DateUtils, base64, Request.TLS, Request.Proxy, Request.Compression,
-  Request.Encoding;
+  Request.Encoding, Request.Digest;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -979,6 +989,7 @@ end;
 
 class function TKeyValue.Create(const AKey, AValue: string): TKeyValue;
 begin
+  Result := Default(TKeyValue);
   Result.Key := AKey;
   Result.Value := AValue;
 end;
@@ -992,6 +1003,54 @@ function KVBasic(const UserName, Password: string): TKeyValue;
 begin
   Result := KV('Authorization', 'Basic ' +
     EncodeStringBase64(UserName + ':' + Password));
+end;
+
+procedure ValidateDigestUser(const UserName: string);
+var
+  C: Char;
+begin
+  if UserName = '' then
+    raise ERequestError.Create('HTTP Digest requires a user name');
+  for C in UserName do
+    if C in [':', #0..#31, #127] then
+      raise ERequestError.Create('Invalid character in HTTP Digest user name');
+end;
+
+function KVDigest(const UserName, Password: string): TKeyValue;
+begin
+  ValidateDigestUser(UserName);
+  // Neither field of the public key/value pair should expose credentials.
+  Result := KV('Authorization', '');
+  Result.FDigestUser := UserName;
+  Result.FDigestPassword := Password;
+end;
+
+procedure ApplyRequestHeaders(Client: TFPHTTPClient;
+  const Headers: array of TKeyValue; Replace: Boolean);
+var
+  I, Index: Integer;
+  C: TRequestHTTPClient;
+begin
+  for I := 0 to High(Headers) do
+  begin
+    if SameText(Headers[I].Key, 'Authorization') and (Client is TRequestHTTPClient) then
+    begin
+      C := TRequestHTTPClient(Client);
+      C.Digest := nil;
+      Index := C.IndexOfHeader('Authorization');
+      if Index >= 0 then C.RequestHeaders.Delete(Index);
+      if Headers[I].FDigestUser <> '' then
+      begin
+        C.RequestDigest.Init(Headers[I].FDigestUser, Headers[I].FDigestPassword);
+        C.Digest := @C.RequestDigest;
+        Continue;
+      end;
+    end;
+    if Replace then
+      Client.AddHeader(Headers[I].Key, Headers[I].Value)
+    else
+      Client.RequestHeaders.Add(Headers[I].Key + ': ' + Headers[I].Value);
+  end;
 end;
 
 function KVBearer(const Token: string): TKeyValue;
@@ -1938,12 +1997,35 @@ begin
   end;
 end;
 
-procedure SendHop(Client: TFPHTTPClient; const Method, URL: string; Sink: TResponseSink);
+procedure SendHop(Client: TFPHTTPClient; const Method, URL: string;
+  Sink: TResponseSink; Digest: PDigestAuth);
 var
   URI: TURI;
   C: TRequestHTTPClient;
   HasProxy, UseTunnel: Boolean;
   I: Integer;
+
+  procedure Exchange;
+  var
+    Index: Integer;
+  begin
+    if not Assigned(Digest) or not Digest^.HasChallenge then
+    begin
+      Client.HTTPMethod(Method, URL, Sink, []);
+      Exit;
+    end;
+    EnsureSSL;
+    // Ask FPC for the exact request target after configuring any tunnel.
+    Client.AddHeader('Authorization', Digest^.Authorization(Method,
+      TRequestHTTPClient(Client).RequestTarget(URL)));
+    try
+      Client.HTTPMethod(Method, URL, Sink, []);
+    finally
+      Index := Client.IndexOfHeader('Authorization');
+      if Index >= 0 then Client.RequestHeaders.Delete(Index);
+    end;
+  end;
+
 begin
   HasProxy := Client.Proxy.Host <> '';
   if HasProxy then
@@ -1956,7 +2038,7 @@ begin
         Client.RequestHeaders.Delete(I);
   if not UseTunnel then
   begin
-    Client.HTTPMethod(Method, URL, Sink, []);
+    Exchange;
     Exit;
   end;
 
@@ -1973,11 +2055,36 @@ begin
   C.Tunnel.ProxyHost := C.Proxy.Host;
   C.Proxy.Host := '';
   try
-    C.HTTPMethod(Method, URL, Sink, []);
+    Exchange;
   finally
     C.Proxy.Host := C.Tunnel.ProxyHost;
     C.Tunnel := Default(TConnectTarget);
   end;
+end;
+
+procedure SendAuthenticatedHop(Client: TFPHTTPClient; const Method, URL: string;
+  Sink: TResponseSink; Digest: PDigestAuth);
+const
+  MaxChallenges = 2; // Initial challenge and one stale nonce replacement.
+var
+  Challenges: Integer;
+begin
+  Challenges := 0;
+  repeat
+    Sink.Reset;
+    if Assigned(Client.RequestBody) then Client.RequestBody.Position := 0;
+    SendHop(Client, Method, URL, Sink, Digest);
+    if (Client.ResponseStatusCode <> 401) or Client.Terminated or
+       not Assigned(Digest) then Exit;
+    if (Challenges >= MaxChallenges) or
+       not Digest^.AcceptChallenge(Client.ResponseHeaders, Challenges > 0) then
+    begin
+      Digest^.ForgetChallenge;
+      Exit;
+    end;
+    Inc(Challenges);
+    TRequestHTTPClient(Client).PrepareDigestRetry(URL);
+  until False;
 end;
 
 { One attempt starts at the original URL, even after a retry. Let FPC
@@ -1987,13 +2094,15 @@ procedure FollowRedirects(Client: TFPHTTPClient; Sink: TResponseSink;
 var
   Hop: TRedirect;
   N: Integer;
+  Digest: PDigestAuth;
 begin
   History := nil;
+  Digest := nil;
+  if Client is TRequestHTTPClient then Digest := TRequestHTTPClient(Client).Digest;
   repeat
-    Sink.Reset;
-    if Assigned(Client.RequestBody) then
-      Client.RequestBody.Position := 0;
-    SendHop(Client, Method, URL, Sink);
+    if Assigned(Digest) and (ParseURI(URL, False).Username <> '') then
+      raise ERequestError.Create('Cannot combine HTTP Digest with URL credentials');
+    SendAuthenticatedHop(Client, Method, URL, Sink, Digest);
     if not Sink.FFollowRedirects or Client.Terminated then Exit;
     Hop.Location := RedirectLocation(Client);
     if Hop.Location = '' then Exit;
@@ -2010,6 +2119,8 @@ begin
     if Hop.NextURL = '' then Exit;
     SetLength(History, N + 1);
     History[N] := Hop;
+    if Assigned(Digest) and not SameHTTPOrigin(URL, Hop.NextURL) then
+      Digest := nil;
     PrepareRedirect(Client, Method);
     URL := Hop.NextURL;
   until False;
@@ -2191,8 +2302,6 @@ end;
 
 function NewClient(const DefaultContentType: string;
   const Headers: array of TKeyValue; AllowRedirects: Boolean): TFPHTTPClient;
-var
-  I: Integer;
 begin
   Result := TRequestHTTPClient.Create(nil);
   TRequestHTTPClient(Result).CABundle := GDefaultCABundle;
@@ -2208,8 +2317,7 @@ begin
     Result.Proxy.UserName := GProxyUser;
     Result.Proxy.Password := GProxyPassword;
   end;
-  for I := 0 to High(Headers) do
-    Result.RequestHeaders.Add(Headers[I].Key + ': ' + Headers[I].Value);
+  ApplyRequestHeaders(Result, Headers, False);
   if (DefaultContentType <> '') and not HasHeader(Headers, 'Content-Type') then
     Result.RequestHeaders.Add('Content-Type: ' + DefaultContentType);
   if not HasHeader(Headers, 'User-Agent') then

@@ -184,6 +184,76 @@ A change of scheme, host or effective port during a redirect drops explicit
 redirect. Avoid putting credentials in them. See [server identity](SSL-HTTPS-GUIDE.md#server-identity)
 before using authentication over HTTPS.
 
+### Digest authentication
+
+Pass `KVDigest(UserName, Password)` in the **headers** array. The helper
+keeps the credentials separate from the header text. The first request
+goes out without an `Authorization` header. If the server challenges it,
+Request-FP computes a response for the method and exact request target.
+
+```pascal
+Response := Http.Get(URL, [KVDigest(UserName, Password)]);
+if Response.StatusCode = 401 then
+  WriteLn('Check credentials and the server challenge.');
+```
+
+Use HTTPS for real credentials. [HTTP Digest](https://www.rfc-editor.org/rfc/rfc7616.html#section-5)
+does not encrypt traffic. It needs [OpenSSL](SSL-HTTPS-GUIDE.md) even on
+plain HTTP. Keep credentials out of the URL and use one authentication
+method per request. User names must be nonempty and cannot contain a colon
+or control characters.
+
+| Server challenge | What Request-FP does |
+| --- | --- |
+| SHA-512-256, SHA-256 or MD5 | Prefers them in that order. Supports each `-sess` variant. An omitted algorithm means legacy MD5. |
+| `qop="auth,auth-int"` | Chooses `auth`. Legacy challenges without `qop` also work. |
+| `stale=true` with a fresh nonce | Allows one extra attempt with the replacement nonce. |
+| Wrong password, malformed challenge, `auth-int` only or `userhash=true` | Returns the final `401` and its body. There is no fallback to Basic. |
+
+`TryGet` reports `Success = True` for a received `401`. Check
+`Response.OK` for HTTP success. Answering a challenge can resend the
+request body, including a POST. It consumes neither a transport retry nor
+a redirect. A redirect to another origin disables Digest for the rest of
+the chain. Proxy credentials belong in [`SetProxy`](#proxy).
+
+#### Try Digest locally
+
+Start `python tests/http_fixture.py` from the repository root. Save this
+as `digest_demo.pas` there. The credentials below work only with the test
+server. A [session](Request.Session.md#digest-authentication) remembers
+the challenge for the second call.
+
+```pascal
+program digest_demo;
+
+{$mode objfpc}{$H+}
+
+uses Request, Request.Session;
+
+var
+  Session: THttpSession;
+  R: TResponse;
+begin
+  Session.SetBaseURL('http://127.0.0.1:18080');
+  Session.SetDigestAuth('alice', 'test-password');
+  R := Session.Get('/digest-auth');
+  R.RaiseForStatus;
+  WriteLn(R.StatusCode, '  ', R.Text);
+  R := Session.Post('/digest-auth', 'name=Ada');
+  R.RaiseForStatus;
+  WriteLn(R.StatusCode, '  ', R.Text);
+end.
+```
+
+Compile with `fpc -Fusrc digest_demo.pas`. Run `.\digest_demo.exe` on
+Windows or `./digest_demo` on Linux and macOS. The fixture echoes the
+nonce count followed by the request body.
+
+```text
+200  00000001:
+200  00000002:name=Ada
+```
+
 ### Proxy
 
 Pass an HTTP proxy's hostname and port. One setting covers HTTP and HTTPS.
@@ -813,8 +883,10 @@ Stateless methods separate transport success from HTTP status:
 Requests are retried automatically, so short outages and rate limits often
 go unnoticed:
 
-- **Methods:** GET, HEAD, PUT, and DELETE only. POST and PATCH are never
-  retried, because repeating them can duplicate an action.
+- **Methods** include GET, HEAD, PUT and DELETE. POST and PATCH skip
+  transport retries because repeating them can duplicate an action.
+  [Digest authentication](#digest-authentication) and [redirects](#redirects)
+  can still resend a request body.
 - **When:** network errors excluding timeouts and certificate failures, `429 Too Many Requests`, and
   `503 Service Unavailable`.
 - **How often:** 2 retries; waits 250 ms, then 500 ms.
@@ -856,8 +928,8 @@ around FPC 3.2.2's DLL-name issue by selecting the standard OpenSSL 3 names
 first while retaining FPC's OpenSSL 1.1 fallback. The installed DLL
 architecture must still match the executable.
 
-OpenSSL loads on the first HTTPS request, so HTTP-only programs run without
-it. Call `EnsureSSL` at startup to fail fast instead; it raises
+OpenSSL loads on the first HTTPS request or when answering a Digest
+challenge. Call `EnsureSSL` at startup to check availability. It raises
 `ERequestError` with setup hints if OpenSSL cannot be loaded.
 
 If HTTPS setup fails, run `examples/ssl_debug` and follow the

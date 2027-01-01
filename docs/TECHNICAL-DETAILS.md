@@ -150,8 +150,10 @@ checks the Boolean result from `InitSSLInterface`; a failed load is no longer
 recorded internally as a successful initialization.
 
 Since v1.3.1, the unit `initialization` section only sets the DLL names.
-OpenSSL itself loads on the first HTTPS request (or an explicit `EnsureSSL`
-call), and the library writes nothing to the console outside `DEBUG` builds.
+OpenSSL loads on the first HTTPS request, Digest response or explicit
+`EnsureSSL` call. `Request.Digest` uses OpenSSL's EVP functions for hashes
+and `RAND_bytes` for each 16-byte client nonce. The library writes nothing
+to the console outside `DEBUG` builds.
 
 This is a filename-selection workaround, not a replacement TLS
 implementation. HTTPS still uses FPC's `openssl` and `opensslsockets` units.

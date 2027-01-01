@@ -107,6 +107,7 @@ end;
 
 ```pascal
 Http.Get(URL, [KVBearer(Token)]);          // or KVBasic(User, Pass)
+Http.Get(URL, [KVDigest(User, Pass)]);     // answer a Digest challenge
 Http.PutJSON(URL, '{"a":1}');              // also PatchJSON
 Values := Response.HeaderValues('Set-Cookie'); // every value
 Names := Response.HeaderNames;
@@ -198,6 +199,7 @@ begin
   // No Init or Free needed.
   Session.SetBaseURL('https://api.example.com');
   Session.SetBearerToken(Token);      // or SetBasicAuth(User, Pass)
+  // For Digest instead, use Session.SetDigestAuth(User, Pass)
   Session.SetCookie('session_id', 'abc123');
   Session.SetTimeout(10000);          // milliseconds
   Session.SetConnectTimeout(5000);

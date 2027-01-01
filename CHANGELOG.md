@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- [HTTP Digest authentication](docs/Request.md#digest-authentication) with
+  `KVDigest` and `Session.SetDigestAuth`. Sessions reuse challenges for one
+  origin. Include `Request.Digest.pas` when copying units manually.
+  Digest requires OpenSSL even over plain HTTP.
 - `Http.SetProxy` and `Session.SetProxy` now support [HTTPS through an HTTP
   proxy](docs/Request.md#proxy) using CONNECT. Destination TLS verification
   stays enabled. Rejected or malformed CONNECT responses raise `EProxyError`.

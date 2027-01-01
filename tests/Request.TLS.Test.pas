@@ -28,6 +28,7 @@ type
     procedure SessionReusesVerifiedConnection;
     procedure ProxyConnect;
     procedure ProxyAuthentication;
+    procedure DigestThroughTunnel;
     procedure ProxyTrust;
     procedure ProxyRedirectsAndReuse;
     procedure ProxyRejectsInvalidResponses;
@@ -256,6 +257,18 @@ begin
   AssertFalse('New credentials require a new tunnel', S.TryGet('/health').Success);
   S.SetProxy('', 0);
   AssertEquals('', S.Get('/proxy-echo').JSON.GetPath('proxy_authorization').AsString);
+end;
+
+procedure TTLSVerificationTests.DigestThroughTunnel;
+var
+  S: THttpSession;
+begin
+  S.SetCABundle(FRoot);
+  S.SetBaseURL(URL('DNS', 'origin.invalid'));
+  S.SetProxy('127.0.0.1', ProxyPort('AUTH_PROXY'), 'proxyuser', 'proxypass');
+  S.SetDigestAuth('alice', 'test-password');
+  AssertEquals('00000001:', S.Get('/digest-auth?q=a%2Fb').Text);
+  AssertEquals('00000002:', S.Get('/digest-auth').Text);
 end;
 
 procedure TTLSVerificationTests.ProxyTrust;
