@@ -70,6 +70,20 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 `KV('name', 'value')` is shorthand for
 `TKeyValue.Create('name', 'value')`.
 
+## Prepared requests
+
+```pascal
+// P: TPreparedRequest
+P := Http.Prepare('POST', URL, Data, 'application/json');
+P.SetHeader('X-Trace', TraceID);
+Response := Http.Send(P);
+
+P := Session.Prepare('GET', '/items', [], [KV('page', '2')]);
+Attempt := Session.TrySend(P, False);  // Stop at the first redirect
+```
+
+[Inspect, edit and resend a copy](Request.md#prepared-requests).
+
 ## Responses
 
 [Gzip and deflate](Request.md#response-compression) decode automatically.

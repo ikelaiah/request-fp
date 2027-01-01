@@ -12,6 +12,7 @@ uses
   , Request.Compression.Test
   , Request.Digest.Test
   , Request.Encoding.Test
+  , Request.Prepared.Test
   , Request.Proxy.Test
   , Request.Redirect.Test
   , Request.Streaming.Test

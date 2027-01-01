@@ -251,6 +251,37 @@ Response := Session.Send('PATCH', '/users/42', '{"active":false}',
   'application/json', [KV('If-Match', ETag)], []);
 ```
 
+## Prepared requests
+
+Use `Session.Prepare` when you want to see the request with the session's
+defaults applied. Declare `P: TPreparedRequest` alongside your session.
+
+```pascal
+Session.SetBaseURL('https://api.example.com');
+Session.SetHeader('Accept', 'application/json');
+P := Session.Prepare('GET', '/items', [], [KV('page', '2')]);
+P.SetHeader('If-None-Match', ETag);
+Response := Session.Send(P);
+```
+
+| When | What happens |
+| --- | --- |
+| `Session.Prepare` | Resolves the URL, selects matching cookies and captures headers, user agent and authentication. Per-request headers win. No connection opens. |
+| `Session.Send` | Sends the captured request with the session's current pool, timeouts, proxy, TLS, retries and redirect policy. Response cookies update the session. |
+| Another `Session.Send(P)` | Starts from the same snapshot. Prepare again to pick up changed headers, credentials or cookies. |
+
+`Session.Send(Http.Prepare(...))` also works. The initial request keeps
+the stateless headers and cookies. The session uses its cookie jar for
+redirects and Digest challenges. A prepared Digest request starts with
+fresh challenge state. Without a base URL, the first request prepared
+or sent selects the session's Digest origin.
+
+`Session.Send(P, False)` stops at the first redirect. `Session.TrySend(P)`
+and `Session.TrySend(P, False)` return `TRequestResult`. The existing
+`Session.Send(Method, URL, Body, ContentType, Headers, Params)` still
+sends immediately. See [editing and replaying requests](Request.md#prepared-requests)
+for a runnable example.
+
 ## Forms and uploads
 
 ```pascal
@@ -539,6 +570,14 @@ THttpSession = record
     const ContentType: string = 'application/json'): TResponse;
   function Delete(const URL: string): TResponse;
   function Head(const URL: string): TResponse;
+  function Prepare(const Method, URL: string; const Body: string = '';
+    const ContentType: string = 'application/x-www-form-urlencoded'): TPreparedRequest;
+  function Prepare(const Method, URL: string; const Headers: array of TKeyValue): TPreparedRequest;
+  function Prepare(const Method, URL: string; const Headers, Params: array of TKeyValue): TPreparedRequest;
+  function Prepare(const Method, URL, Body, ContentType: string;
+    const Headers, Params: array of TKeyValue): TPreparedRequest;
+  function Send(const Prepared: TPreparedRequest): TResponse;
+  function Send(const Prepared: TPreparedRequest; AllowRedirects: Boolean): TResponse;
   function Send(const Method, URL: string; const Body: string;
     const ContentType: string; const Headers: array of TKeyValue;
     const Params: array of TKeyValue): TResponse;

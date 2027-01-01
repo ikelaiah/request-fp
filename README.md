@@ -10,7 +10,7 @@
 ![Supports Windows](https://img.shields.io/badge/support-Windows-F59E0B?logo=Windows)
 ![Supports Linux](https://img.shields.io/badge/support-Linux-F59E0B?logo=Linux)
 ![Supports macOS](https://img.shields.io/badge/support-macOS-F59E0B?logo=Apple)
-[![Version](https://img.shields.io/badge/version-1.5.3-8B5CF6.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-8B5CF6.svg)](CHANGELOG.md)
 [![Docs](https://img.shields.io/badge/docs-online-4338CA.svg)](https://ikelaiah.github.io/request-fp/)
 [![Part of FP Toolkit](https://img.shields.io/badge/part%20of-FP%20Toolkit-1D3EC2.svg)](https://ikelaiah.github.io/fp-toolkit/)
 
@@ -68,6 +68,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | [Digest authentication](docs/Request.md#digest-authentication) | [`auth=requests.auth.HTTPDigestAuth(user, password)`](https://requests.readthedocs.io/en/latest/user/authentication/#digest-authentication) | `Http.Get(URL, [KVDigest(User, Password)])` |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
+| [Prepare a request](docs/Request.md#prepared-requests) | [`s.prepare_request(req)` then `s.send(p)`](https://requests.readthedocs.io/en/latest/user/advanced/#prepared-requests) | `P := Session.Prepare('GET', URL)` then `Session.Send(P)` |
 | Route HTTPS through an HTTP proxy | `proxies={'https': 'http://proxy.local:3128'}` | `Session.SetProxy('proxy.local', 3128)` |
 | Ignore [proxy environment variables](docs/Request.md#proxy) | `session.trust_env = False` | `Session.SetTrustEnv(False)` |
 | Process binary chunks | `r.iter_content(8192)` | `Http.IterContent(URL, @ReadChunk, 8192)` |
@@ -106,6 +107,22 @@ Response := Http.Get('https://api.example.com/search',
 
 The second array is headers and the third is query parameters.
 `TKeyValue.Create(...)` remains available for existing code.
+
+### Inspect a request before sending it
+
+Declare `P: TPreparedRequest`. You can check the encoded URL, change a
+header or edit the body before opening a connection.
+
+```pascal
+P := Http.Prepare('GET', 'https://api.example.com/search',
+  [], [KV('q', 'free pascal')]);
+WriteLn(P.URL);  // https://api.example.com/search?q=free%20pascal
+P.SetHeader('Accept', 'application/json');
+Response := Http.Send(P);
+```
+
+Use [`Session.Prepare`](docs/Request.Session.md#prepared-requests) to
+include the session's base URL, headers and matching cookies.
 
 ### Authenticate with a client certificate
 

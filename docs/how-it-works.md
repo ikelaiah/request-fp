@@ -7,7 +7,9 @@ What happens between `Http.Get` and the `TResponse` you get back.
 ![Request lifecycle: your code, Request-FP pipeline, server, and the response or typed error](assets/request-lifecycle.svg)
 
 1. **Build.** Headers, query parameters, and the body are prepared. A
-   `User-Agent` is added unless you set one.
+   `User-Agent` is added unless you set one. [`Prepare`](Request.md#prepared-requests)
+   lets you pause here, inspect the request and edit a copy. `Send` continues
+   with the connection step.
 2. **Connect.** A session checks its [pool](Request.Session.md#connection-pooling)
    for a usable connection to this origin. Every new HTTPS connection
    [verifies the certificate chain and server name](SSL-HTTPS-GUIDE.md#server-identity)

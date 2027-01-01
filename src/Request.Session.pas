@@ -115,6 +115,8 @@ type
           No manual cleanup needed; memory is managed automatically.
   }
   THttpSession = record
+  private type
+    THeaderList = array of TKeyValue;
   private
     // Idle clients only, least recently used first. A request owns its
     // client exclusively until the response has been fully consumed.
@@ -143,7 +145,12 @@ type
     procedure ReturnToPool(Client: TFPHTTPClient);
     procedure TrimPool(Limit: Integer);
     function GetFullURL(const URL: string): string;
-    procedure SetupRequest(Client: TFPHTTPClient; const FullURL: string);
+    function DefaultHeaders(const FullURL: string): THeaderList;
+    function DigestFor(const URI: TURI; var Origin: TURI): PDigestAuth;
+    function StartRequest(const FullURL: string; const URI: TURI;
+      AllowRedirects: Boolean): TRequestHTTPClient;
+    procedure FinishRequest(var Client: TRequestHTTPClient;
+      const FinalURL: string; Generation: QWord);
     { Target nil keeps the body in memory; otherwise a 2xx body is streamed
       into Target. }
     function DoRequest(const Method, URL: string; Body: TStream;
@@ -206,11 +213,26 @@ type
     function Delete(const URL: string): TResponse;
     { Performs a HTTP HEAD request; Text is empty }
     function Head(const URL: string): TResponse;
+    { Build an editable request without opening a connection. }
+    function Prepare(const Method, URL: string; const Body: string = '';
+      const ContentType: string = 'application/x-www-form-urlencoded'): TPreparedRequest; overload;
+    function Prepare(const Method, URL: string;
+      const Headers: array of TKeyValue): TPreparedRequest; overload;
+    function Prepare(const Method, URL: string;
+      const Headers, Params: array of TKeyValue): TPreparedRequest; overload;
+    function Prepare(const Method, URL, Body, ContentType: string;
+      const Headers, Params: array of TKeyValue): TPreparedRequest; overload;
+    { Send the snapshot using current transport settings. }
+    function Send(const Prepared: TPreparedRequest): TResponse; overload;
+    function Send(const Prepared: TPreparedRequest; AllowRedirects: Boolean): TResponse; overload;
+    function TrySend(const Prepared: TPreparedRequest): TRequestResult; overload;
+    function TrySend(const Prepared: TPreparedRequest; AllowRedirects: Boolean): TRequestResult; overload;
+
     { Sends any request. Headers apply to this request only and override
       session headers with the same name. Use '' for no body. }
     function Send(const Method, URL: string; const Body: string;
       const ContentType: string; const Headers: array of TKeyValue;
-      const Params: array of TKeyValue): TResponse;
+      const Params: array of TKeyValue): TResponse; overload;
 
     { Exception-free variants. Success means a response was received. }
     function TryGet(const URL: string): TRequestResult; overload;
@@ -235,7 +257,7 @@ type
     function TryHead(const URL: string): TRequestResult;
     function TrySend(const Method, URL: string; const Body: string;
       const ContentType: string; const Headers: array of TKeyValue;
-      const Params: array of TKeyValue): TRequestResult;
+      const Params: array of TKeyValue): TRequestResult; overload;
 
     { Streams a GET response to FilePath with session headers and cookies.
       Same rules as THttp.Download: FilePath is replaced only on a 2xx. }
@@ -387,16 +409,22 @@ begin
 {$ENDIF}
 end;
 
+function ConnectionClose(const Value: string): Boolean;
+var
+  Token: string;
+begin
+  for Token in Value.Split([',']) do
+    if SameText(Trim(Token), 'close') then Exit(True);
+  Result := False;
+end;
+
 function RequestsClose(Headers: TStrings): Boolean;
 var
   I: Integer;
-  Token: string;
 begin
   for I := 0 to Headers.Count - 1 do
-    if SameText(Trim(Headers.Names[I]), 'Connection') then
-      for Token in Headers.ValueFromIndex[I].Split([',']) do
-        if SameText(Trim(Token), 'close') then
-          Exit(True);
+    if SameText(Trim(Headers.Names[I]), 'Connection') and
+       ConnectionClose(Headers.ValueFromIndex[I]) then Exit(True);
   Result := False;
 end;
 
@@ -752,32 +780,28 @@ begin
     Result := FBaseURL + URL;
 end;
 
-procedure THttpSession.SetupRequest(Client: TFPHTTPClient;
-  const FullURL: string);
+function THttpSession.DefaultHeaders(const FullURL: string): THeaderList;
 var
-  I: Integer;
   CookieStr: string;
 begin
-  if FTimeout <= 0 then
-    FTimeout := 30000;
-  if FUserAgent = '' then
-    FUserAgent := DEFAULT_USER_AGENT;
-
-  // New and pooled clients both start with empty request headers.
-  for I := 0 to FHeaders.GetCount - 1 do
-    Client.AddHeader(FHeaders.GetKey(I), FHeaders.GetValue(I));
-
-  // Cookies that match this URL; AddHeader overrides a Cookie set by SetHeader.
+  Result := FHeaders.FItems;
+  if not FHeaders.ContainsKey('User-Agent') then
+  begin
+    if FUserAgent = '' then FUserAgent := DEFAULT_USER_AGENT;
+    Insert(KV('User-Agent', FUserAgent), Result, Length(Result));
+  end;
+  // Matching cookies take precedence over a session Cookie header.
   CookieStr := FCookies.HeaderFor(FullURL, True);
   if CookieStr <> '' then
-    Client.AddHeader('Cookie', CookieStr);
+    Insert(KV('Cookie', CookieStr), Result, Length(Result));
+end;
 
-  Client.IOTimeout := FTimeout;
-  Client.ConnectTimeout := FConnectTimeout;
-
-  // Ensure User-Agent is present (session default unless overridden)
-  if Client.RequestHeaders.IndexOfName('User-Agent') = -1 then
-    Client.AddHeader('User-Agent', FUserAgent);
+function THttpSession.DigestFor(const URI: TURI; var Origin: TURI): PDigestAuth;
+begin
+  Result := nil;
+  if not FDigest.Enabled then Exit;
+  if Origin.Host = '' then Origin := OriginOf(URI);
+  if SameHTTPOrigin(Origin, URI) then Result := @FDigest;
 end;
 
 { TCookieJar }
@@ -1046,19 +1070,11 @@ begin
       Cookies.Apply(Trim(Headers.ValueFromIndex[I]), URL);
 end;
 
-function THttpSession.DoRequest(const Method, URL: string; Body: TStream;
-  const ContentType: string; const Headers: array of TKeyValue;
-  const Params: array of TKeyValue; AllowRedirects: Boolean; Target: TStream;
-  OnProgress: TProgressProc; OnProgressEvent: TProgressEvent): TResponse;
+function THttpSession.StartRequest(const FullURL: string; const URI: TURI;
+  AllowRedirects: Boolean): TRequestHTTPClient;
 var
   Client: TSessionHTTPClient;
-  FullURL: string;
-  Generation: QWord;
-  URI: TURI;
 begin
-  FullURL := AppendQueryParams(GetFullURL(URL), Params);
-  URI := ParseURI(FullURL, False);
-  Generation := FPoolGeneration;
   Client := TSessionHTTPClient(AcquireClient(URI));
   try
     Client.CABundle := FCABundle;
@@ -1072,30 +1088,56 @@ begin
     Client.AllowRedirect := AllowRedirects;
     Client.MaxRedirects := FMaxRedirects;
     Client.OnRedirect := @Client.HandleRedirect;
-    SetupRequest(Client, FullURL);
+    if FTimeout <= 0 then FTimeout := 30000;
+    Client.IOTimeout := FTimeout;
+    Client.ConnectTimeout := FConnectTimeout;
     Client.ConfigureProxy(FProxy, FTrustEnv);
-    if ContentType <> '' then
-      Client.AddHeader('Content-Type', ContentType);
-    if FDigest.Enabled then
-    begin
-      if FDigestOrigin.Host = '' then FDigestOrigin := OriginOf(URI);
-      if SameHTTPOrigin(FDigestOrigin, URI) then Client.Digest := @FDigest;
-    end;
+    Client.CookieJar := @FCookies;
+    Result := Client;
+  except
+    Client.Free;
+    raise;
+  end;
+end;
+
+procedure THttpSession.FinishRequest(var Client: TRequestHTTPClient;
+  const FinalURL: string; Generation: QWord);
+begin
+  ApplySetCookieHeaders(FCookies, Client.ResponseHeaders, FinalURL);
+  if Client.Connected and (Generation = FPoolGeneration) and (FPoolSize > 0) then
+  begin
+    ReturnToPool(Client);
+    Client := nil;
+  end;
+end;
+
+function THttpSession.DoRequest(const Method, URL: string; Body: TStream;
+  const ContentType: string; const Headers: array of TKeyValue;
+  const Params: array of TKeyValue; AllowRedirects: Boolean; Target: TStream;
+  OnProgress: TProgressProc; OnProgressEvent: TProgressEvent): TResponse;
+var
+  Client: TRequestHTTPClient;
+  FullURL: string;
+  Generation: QWord;
+  URI: TURI;
+begin
+  FullURL := AppendQueryParams(GetFullURL(URL), Params);
+  URI := ParseURI(FullURL, False);
+  Generation := FPoolGeneration;
+  Client := StartRequest(FullURL, URI, AllowRedirects);
+  try
+    ApplyRequestHeaders(Client, DefaultHeaders(FullURL), True);
+    if ContentType <> '' then Client.AddHeader('Content-Type', ContentType);
+    Client.Digest := DigestFor(URI, FDigestOrigin);
     ApplyRequestHeaders(Client, Headers, True);
     Client.KeepConnection := (FPoolSize > 0) and not RequestsClose(Client.RequestHeaders);
-    Client.CookieJar := @FCookies;
     if Assigned(Target) then
       Result := ExecuteRequest(Client, Method, FullURL, Body, Target,
         OnProgress, OnProgressEvent, FRetryCount, FRetryDelay)
     else
       Result := ExecuteRequest(Client, Method, FullURL, Body, FRetryCount,
         FRetryDelay);
-    ApplySetCookieHeaders(FCookies, Client.ResponseHeaders, Result.URL);
-    if Client.Connected and (Generation = FPoolGeneration) and (FPoolSize > 0) then
-    begin
-      ReturnToPool(Client);
-      Client := nil;
-    end;
+    FinishRequest(Client, Result.URL, Generation);
   finally
     Client.Free;
   end;
@@ -1266,6 +1308,79 @@ end;
 function THttpSession.Head(const URL: string): TResponse;
 begin
   Result := DoTextRequest('HEAD', URL, '', False, '', [], []);
+end;
+
+function THttpSession.Prepare(const Method, URL: string; const Body: string;
+  const ContentType: string): TPreparedRequest;
+begin
+  Result := Prepare(Method, URL, Body, ContentType, [], []);
+end;
+
+function THttpSession.Prepare(const Method, URL: string;
+  const Headers: array of TKeyValue): TPreparedRequest;
+begin
+  Result := Prepare(Method, URL, Headers, []);
+end;
+
+function THttpSession.Prepare(const Method, URL: string;
+  const Headers, Params: array of TKeyValue): TPreparedRequest;
+begin
+  Result := Prepare(Method, URL, '', '', Headers, Params);
+end;
+
+function THttpSession.Prepare(const Method, URL, Body, ContentType: string;
+  const Headers, Params: array of TKeyValue): TPreparedRequest;
+var
+  FullURL: string;
+  Origin: TURI;
+begin
+  FullURL := GetFullURL(URL);
+  // A failed validation must not bind Digest credentials to a new origin.
+  Origin := FDigestOrigin;
+  Result := BuildPreparedRequest(Method, FullURL, Body, ContentType,
+    DefaultHeaders(FullURL), Headers, Params, DigestFor(ParseURI(FullURL, False), Origin));
+  FDigestOrigin := Origin;
+end;
+
+function THttpSession.Send(const Prepared: TPreparedRequest): TResponse;
+begin
+  Result := Send(Prepared, FAllowRedirects);
+end;
+
+function THttpSession.Send(const Prepared: TPreparedRequest;
+  AllowRedirects: Boolean): TResponse;
+var
+  Client: TRequestHTTPClient;
+  Generation: QWord;
+begin
+  Generation := FPoolGeneration;
+  Client := StartRequest(Prepared.URL, ParseURI(Prepared.URL, False), AllowRedirects);
+  try
+    Client.KeepConnection := (FPoolSize > 0) and
+      not ConnectionClose(Prepared.HeaderValue('Connection'));
+    Result := ExecutePreparedRequest(Client, Prepared, FRetryCount, FRetryDelay);
+    FinishRequest(Client, Result.URL, Generation);
+  finally
+    Client.Free;
+  end;
+end;
+
+function THttpSession.TrySend(const Prepared: TPreparedRequest): TRequestResult;
+begin
+  Result := TrySend(Prepared, FAllowRedirects);
+end;
+
+function THttpSession.TrySend(const Prepared: TPreparedRequest;
+  AllowRedirects: Boolean): TRequestResult;
+begin
+  try
+    Result.Response := Send(Prepared, AllowRedirects);
+    Result.Success := True;
+    Result.Error := '';
+  except
+    on E: Exception do
+      SetTryFailure(Result, E);
+  end;
 end;
 
 function THttpSession.Send(const Method, URL: string; const Body: string;

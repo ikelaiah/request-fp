@@ -8,12 +8,12 @@ interface
 uses
   Classes, SysUtils, fphttpclient, opensslsockets, openssl,
   HTTPDefs, sockets, fpjson, jsonparser, jsonscanner,
-  httpprotocol, URIParser, Request.TLS
+  httpprotocol, URIParser, Request.TLS, Request.Digest
   {$IFDEF UNIX}, BaseUnix{$ENDIF}
   {$IFDEF WINDOWS}, Windows{$ENDIF};
 
 const
-  REQUEST_FP_VERSION = '1.5.3';
+  REQUEST_FP_VERSION = '1.6.0';
   DEFAULT_USER_AGENT = 'Request-FP/' + REQUEST_FP_VERSION;
   { Retries for GET, HEAD, PUT, and DELETE: count and first delay. }
   DEFAULT_RETRY_COUNT = 2;
@@ -63,6 +63,31 @@ type
   public
     { Helper constructor for creating key-value pairs }
     class function Create(const AKey, AValue: string): TKeyValue; static;
+  end;
+
+  { A reusable snapshot of the initial request. Copies can be edited independently. }
+  TPreparedRequest = record
+  private
+    FMethod, FURL, FBody: string;
+    FHasBody: Boolean;
+    FHeaders: array of TKeyValue;
+    FDigest: TDigestAuth;
+    function HeaderIndex(const Name: string): Integer;
+    procedure SetMethod(const Value: string);
+    procedure SetURL(const Value: string);
+    procedure SetBodyBytes(const Value: string);
+  public
+    property Method: string read FMethod write SetMethod;
+    property URL: string read FURL write SetURL;
+    property Body: string read FBody write SetBodyBytes;
+    property HasBody: Boolean read FHasBody;
+    { Body alone preserves Content-Type. ClearBody removes both. }
+    procedure SetBody(const Data, ContentType: string);
+    procedure ClearBody;
+    function HeaderNames: TStringArray;
+    function HeaderValue(const Name: string): string;
+    procedure SetHeader(const Name, Value: string);
+    procedure RemoveHeader(const Name: string);
   end;
 
   { One followed redirect. Location is the server's value, NextURL is
@@ -235,6 +260,21 @@ type
 
   { Global HTTP functions }
   THttp = record
+    { Build an editable request without opening a connection. }
+    class function Prepare(const Method, URL: string; const Body: string = '';
+      const ContentType: string = 'application/x-www-form-urlencoded'): TPreparedRequest; static; overload;
+    class function Prepare(const Method, URL: string;
+      const Headers: array of TKeyValue): TPreparedRequest; static; overload;
+    class function Prepare(const Method, URL: string;
+      const Headers, Params: array of TKeyValue): TPreparedRequest; static; overload;
+    class function Prepare(const Method, URL, Body, ContentType: string;
+      const Headers, Params: array of TKeyValue): TPreparedRequest; static; overload;
+    { Send the snapshot using current transport settings. }
+    class function Send(const Prepared: TPreparedRequest): TResponse; static; overload;
+    class function Send(const Prepared: TPreparedRequest; AllowRedirects: Boolean): TResponse; static; overload;
+    class function TrySend(const Prepared: TPreparedRequest): TRequestResult; static; overload;
+    class function TrySend(const Prepared: TPreparedRequest; AllowRedirects: Boolean): TRequestResult; static; overload;
+
     {
       @description Performs a simple HTTP GET request
       
@@ -660,6 +700,11 @@ procedure EnsureSSL;
 { Apply per-call headers, including a possible authentication override. }
 procedure ApplyRequestHeaders(Client: TFPHTTPClient;
   const Headers: array of TKeyValue; Replace: Boolean);
+{ Shared by Http.Prepare and THttpSession.Prepare. }
+function BuildPreparedRequest(const Method, URL, Body, ContentType: string;
+  const Defaults, Headers, Params: array of TKeyValue; Digest: PDigestAuth): TPreparedRequest;
+function ExecutePreparedRequest(Client: TRequestHTTPClient; const Prepared: TPreparedRequest;
+  MaxRetries, RetryDelayMS: Integer): TResponse;
 { Check the user name before changing authentication settings. }
 procedure ValidateDigestUser(const UserName: string);
 { Validate paths before replacing the configured client identity. }
@@ -715,7 +760,7 @@ implementation
 
 uses
   ssockets, DateUtils, base64, Request.Proxy, Request.Compression,
-  Request.Encoding, Request.Digest;
+  Request.Encoding;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -727,6 +772,7 @@ uses
 
 const
   FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
+  DEFAULT_ACCEPT_ENCODING = 'gzip, deflate';
   TIMEOUT_TOLERANCE_MS = 50;
   { Longest Retry-After waited for when the I/O timeout is 0 (no limit). }
   MAX_RETRY_WAIT_MS = 60000;
@@ -1065,6 +1111,179 @@ end;
 function KVBearer(const Token: string): TKeyValue;
 begin
   Result := KV('Authorization', 'Bearer ' + Token);
+end;
+
+{ TPreparedRequest }
+
+procedure CheckToken(const Value, Kind: string);
+var
+  C: Char;
+begin
+  if Value = '' then raise ERequestError.Create('Missing HTTP ' + Kind);
+  for C in Value do
+    if not (C in ['a'..'z', 'A'..'Z', '0'..'9', '!', '#', '$', '%', '&',
+        '''', '*', '+', '-', '.', '^', '_', #96, '|', '~']) then
+      raise ERequestError.Create('Invalid HTTP ' + Kind);
+end;
+
+procedure TPreparedRequest.SetMethod(const Value: string);
+begin
+  CheckToken(Value, 'method');
+  FMethod := UpperCase(Value);
+end;
+
+procedure TPreparedRequest.SetURL(const Value: string);
+var
+  C: Char;
+  Dest, Source: TURI;
+begin
+  for C in Value do
+    if C in [#0..' ', #127] then
+      raise ERequestError.Create('Encode spaces and control characters in request URLs');
+  Dest := ParseURI(Value, False);
+  if (Dest.Host = '') or not (SameText(Copy(Value, 1, 7), 'http://') or
+      SameText(Copy(Value, 1, 8), 'https://')) then
+    raise ERequestError.Create('A prepared request needs an absolute HTTP or HTTPS URL');
+  if (Dest.Username <> '') or (Dest.Password <> '') then
+    raise ERequestError.Create('Use an Authorization header instead of URL credentials');
+  if FURL <> '' then
+  begin
+    Source := ParseURI(FURL, False);
+    if not SameHTTPOrigin(Source, Dest) then
+      raise ERequestError.Create('Prepare a new request for a different origin');
+    if (HeaderIndex('Cookie') >= 0) and
+       (Source.Path + Source.Document <> Dest.Path + Dest.Document) then
+      raise ERequestError.Create('Prepare a new request to select cookies for a different path');
+  end;
+  FURL := Value;
+end;
+
+procedure TPreparedRequest.SetBodyBytes(const Value: string);
+begin
+  FBody := Value;
+  FHasBody := True;
+end;
+
+procedure TPreparedRequest.SetBody(const Data, ContentType: string);
+begin
+  if ContentType = '' then
+    RemoveHeader('Content-Type')
+  else
+    SetHeader('Content-Type', ContentType);
+  SetBodyBytes(Data);
+end;
+
+procedure TPreparedRequest.ClearBody;
+begin
+  FBody := '';
+  FHasBody := False;
+  RemoveHeader('Content-Type');
+end;
+
+function TPreparedRequest.HeaderIndex(const Name: string): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FHeaders) do
+    if SameText(FHeaders[I].Key, Name) then Exit(I);
+  Result := -1;
+end;
+
+function TPreparedRequest.HeaderNames: TStringArray;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(FHeaders) + Ord(FHasBody));
+  for I := 0 to High(FHeaders) do
+    Result[I] := FHeaders[I].Key;
+  if FHasBody then Result[High(Result)] := 'Content-Length';
+end;
+
+function TPreparedRequest.HeaderValue(const Name: string): string;
+var
+  I: Integer;
+begin
+  // FPC writes this from the stream size on every send.
+  if FHasBody and SameText(Name, 'Content-Length') then
+    Exit(IntToStr(Length(FBody)));
+  I := HeaderIndex(Name);
+  if I < 0 then Exit('');
+  Result := FHeaders[I].Value;
+end;
+
+procedure TPreparedRequest.SetHeader(const Name, Value: string);
+var
+  C: Char;
+  I: Integer;
+begin
+  CheckToken(Name, 'header name');
+  if SameText(Name, 'Host') or SameText(Name, 'Content-Length') or
+     SameText(Name, 'Transfer-Encoding') then
+    raise ERequestError.Create(Name + ' is managed by the HTTP client');
+  for C in Value do
+    if C in [#0..#8, #10..#31, #127] then
+      raise ERequestError.Create('Invalid HTTP header value');
+  if SameText(Name, 'Authorization') then FDigest := Default(TDigestAuth);
+  I := HeaderIndex(Name);
+  if I < 0 then
+  begin
+    I := Length(FHeaders);
+    SetLength(FHeaders, I + 1);
+  end
+  else
+    // Record assignment shares dynamic arrays. Detach before replacing an item.
+    FHeaders := Copy(FHeaders);
+  FHeaders[I] := KV(Name, Value);
+end;
+
+procedure TPreparedRequest.RemoveHeader(const Name: string);
+var
+  I: Integer;
+begin
+  if SameText(Name, 'Authorization') then FDigest := Default(TDigestAuth);
+  I := HeaderIndex(Name);
+  if I >= 0 then Delete(FHeaders, I, 1);
+end;
+
+function BuildPreparedRequest(const Method, URL, Body, ContentType: string;
+  const Defaults, Headers, Params: array of TKeyValue; Digest: PDigestAuth): TPreparedRequest;
+var
+  H: TKeyValue;
+begin
+  Result := Default(TPreparedRequest);
+  Result.Method := Method;
+  Result.URL := AppendQueryParams(URL, Params);
+  Result.SetHeader('User-Agent', DEFAULT_USER_AGENT);
+  Result.SetHeader('Accept-Encoding', DEFAULT_ACCEPT_ENCODING);
+  for H in Defaults do Result.SetHeader(H.Key, H.Value);
+  if Body <> '' then Result.SetBody(Body, ContentType);
+  if Assigned(Digest) then
+  begin
+    Result.FDigest := Digest^;
+    // Nonces and counters belong to a single conversation, never to copies.
+    Result.FDigest.ForgetChallenge;
+  end;
+  for H in Headers do
+    if SameText(H.Key, 'Authorization') and (H.FDigestUser <> '') then
+    begin
+      Result.RemoveHeader('Authorization');
+      Result.FDigest.Init(H.FDigestUser, H.FDigestPassword);
+    end
+    else
+      Result.SetHeader(H.Key, H.Value);
+end;
+
+procedure ApplyPreparedHeaders(Client: TRequestHTTPClient; const Prepared: TPreparedRequest);
+begin
+  if (Prepared.Method = '') or (Prepared.URL = '') then
+    raise ERequestError.Create('Call Prepare before sending a request');
+  ApplyRequestHeaders(Client, Prepared.FHeaders, True);
+  if Prepared.FDigest.Enabled then
+  begin
+    Client.RequestDigest := Prepared.FDigest;
+    Client.Digest := @Client.RequestDigest;
+  end;
 end;
 
 { TResponse }
@@ -2246,15 +2465,16 @@ end;
   sends Retry-After. A Retry-After longer than the timeout is not waited for:
   the response is returned. Never retries after body bytes reached Sink. }
 function RunWithRetries(Client: TFPHTTPClient; const Method, URL: string;
-  Body: TStream; Sink: TResponseSink; MaxRetries, DelayMS: Integer): TResponse;
+  Body: TStream; Sink: TResponseSink; MaxRetries, DelayMS: Integer;
+  AddDefaultEncoding: Boolean = True): TResponse;
 var
   Attempt: Integer;
   Wait, Limit, RetryAfter: Int64;
   Retry: Boolean;
   InitialHeaders: string;
 begin
-  if Client.IndexOfHeader('Accept-Encoding') < 0 then
-    Client.AddHeader('Accept-Encoding', 'gzip, deflate');
+  if AddDefaultEncoding and (Client.IndexOfHeader('Accept-Encoding') < 0) then
+    Client.AddHeader('Accept-Encoding', DEFAULT_ACCEPT_ENCODING);
   if not IsRetryableMethod(Method) then
     MaxRetries := 0;
   if MaxRetries > 0 then
@@ -2332,18 +2552,42 @@ begin
   end;
 end;
 
-function NewClient(const DefaultContentType: string;
-  const Headers: array of TKeyValue; AllowRedirects: Boolean): TFPHTTPClient;
+function ExecutePreparedRequest(Client: TRequestHTTPClient; const Prepared: TPreparedRequest;
+  MaxRetries, RetryDelayMS: Integer): TResponse;
+var
+  Body: TStringStream;
+  Sink: TResponseSink;
+begin
+  ApplyPreparedHeaders(Client, Prepared);
+  Body := nil;
+  Sink := TResponseSink.Create(Client, nil, nil, nil);
+  try
+    if Prepared.HasBody then Body := TStringStream.Create(Prepared.Body);
+    Result := RunWithRetries(Client, Prepared.Method, Prepared.URL, Body, Sink,
+      MaxRetries, RetryDelayMS, False);
+  finally
+    Body.Free;
+    Sink.Free;
+  end;
+end;
+
+function NewTransport(AllowRedirects: Boolean): TRequestHTTPClient;
 begin
   Result := TRequestHTTPClient.Create(nil);
-  TRequestHTTPClient(Result).CABundle := GDefaultCABundle;
-  TRequestHTTPClient(Result).ClientCertificate := GClientCertificate;
+  Result.CABundle := GDefaultCABundle;
+  Result.ClientCertificate := GClientCertificate;
   Result.AllowRedirect := AllowRedirects;
   Result.MaxRedirects := GMaxRedirects;
   Result.OnRedirect := @GRequestGuard.HandleRedirect;
   Result.IOTimeout := GDefaultTimeout;
   Result.ConnectTimeout := GConnectTimeout;
-  TRequestHTTPClient(Result).ConfigureProxy(GProxy, GTrustEnv);
+  Result.ConfigureProxy(GProxy, GTrustEnv);
+end;
+
+function NewClient(const DefaultContentType: string;
+  const Headers: array of TKeyValue; AllowRedirects: Boolean): TFPHTTPClient;
+begin
+  Result := NewTransport(AllowRedirects);
   ApplyRequestHeaders(Result, Headers, False);
   if (DefaultContentType <> '') and not HasHeader(Headers, 'Content-Type') then
     Result.RequestHeaders.Add('Content-Type: ' + DefaultContentType);
@@ -2763,6 +3007,66 @@ end;
 class function THttp.GetTimeout: Integer;
 begin
   Result := GDefaultTimeout;
+end;
+
+class function THttp.Prepare(const Method, URL: string; const Body: string;
+  const ContentType: string): TPreparedRequest;
+begin
+  Result := Prepare(Method, URL, Body, ContentType, [], []);
+end;
+
+class function THttp.Prepare(const Method, URL: string;
+  const Headers: array of TKeyValue): TPreparedRequest;
+begin
+  Result := Prepare(Method, URL, Headers, []);
+end;
+
+class function THttp.Prepare(const Method, URL: string;
+  const Headers, Params: array of TKeyValue): TPreparedRequest;
+begin
+  Result := Prepare(Method, URL, '', '', Headers, Params);
+end;
+
+class function THttp.Prepare(const Method, URL, Body, ContentType: string;
+  const Headers, Params: array of TKeyValue): TPreparedRequest;
+begin
+  Result := BuildPreparedRequest(Method, URL, Body, ContentType, [], Headers, Params, nil);
+end;
+
+class function THttp.Send(const Prepared: TPreparedRequest): TResponse;
+begin
+  Result := Send(Prepared, GAllowRedirects);
+end;
+
+class function THttp.Send(const Prepared: TPreparedRequest;
+  AllowRedirects: Boolean): TResponse;
+var
+  Client: TRequestHTTPClient;
+begin
+  Client := NewTransport(AllowRedirects);
+  try
+    Result := ExecutePreparedRequest(Client, Prepared, GRetryCount, GRetryDelay);
+  finally
+    Client.Free;
+  end;
+end;
+
+class function THttp.TrySend(const Prepared: TPreparedRequest): TRequestResult;
+begin
+  Result := TrySend(Prepared, GAllowRedirects);
+end;
+
+class function THttp.TrySend(const Prepared: TPreparedRequest;
+  AllowRedirects: Boolean): TRequestResult;
+begin
+  try
+    Result.Response := Send(Prepared, AllowRedirects);
+    Result.Success := True;
+    Result.Error := '';
+  except
+    on E: Exception do
+      SetTryFailure(Result, E);
+  end;
 end;
 
 class function THttp.Get(const URL: string; const Headers: array of TKeyValue; const Params: array of TKeyValue): TResponse;
