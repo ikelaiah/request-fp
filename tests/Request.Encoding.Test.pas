@@ -31,17 +31,6 @@ const
   Cafe = 'caf'#$C3#$A9;
   Smile = #$F0#$9F#$98#$80;
 
-// Compare octets directly. String equality can transcode the expected
-// literals when the system code page differs from UTF-8.
-procedure AssertBytes(const Expected, Actual: RawByteString);
-var
-  I: SizeInt;
-begin
-  TAssert.AssertEquals('Byte count', Length(Expected), Length(Actual));
-  for I := 1 to Length(Expected) do
-    TAssert.AssertEquals('Byte ' + IntToStr(I), Ord(Expected[I]), Ord(Actual[I]));
-end;
-
 procedure TEncodingTests.TextAndBytes;
 var
   R: TResponse;

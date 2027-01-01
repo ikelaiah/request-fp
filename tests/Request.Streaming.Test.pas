@@ -111,7 +111,7 @@ begin
   AssertEquals(5, Length(FLines));
   AssertEquals('alpha', FLines[0]);
   AssertEquals('', FLines[1]);
-  AssertEquals('caf'#$C3#$A9, FLines[2]);
+  AssertBytes('caf'#$C3#$A9, FLines[2]);
   AssertEquals('gamma', FLines[3]);
   AssertEquals('last', FLines[4]);
 end;
