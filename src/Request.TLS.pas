@@ -180,16 +180,17 @@ end;
 {$linkframework CoreFoundation}
 {$linkframework Security}
 
-{ FPC 3.2.2 lacks bindings for parts of the modern Security framework. }
-function CFDataCreate(Allocator, Bytes: Pointer; Count: PtrInt): Pointer; cdecl; external name '_CFDataCreate';
-function CFStringCreateWithCString(Allocator: Pointer; S: PAnsiChar; Encoding: cuint): Pointer; cdecl; external name '_CFStringCreateWithCString';
-function CFArrayCreate(Allocator, Values: Pointer; Count: PtrInt; Callbacks: Pointer): Pointer; cdecl; external name '_CFArrayCreate';
-procedure CFRelease(Obj: Pointer); cdecl; external name '_CFRelease';
-function SecCertificateCreateWithData(Allocator, Data: Pointer): Pointer; cdecl; external name '_SecCertificateCreateWithData';
-function SecPolicyCreateSSL(Server: Boolean; Host: Pointer): Pointer; cdecl; external name '_SecPolicyCreateSSL';
-function SecTrustCreateWithCertificates(Certs, Policy: Pointer; out Trust: Pointer): cint; cdecl; external name '_SecTrustCreateWithCertificates';
-function SecTrustSetNetworkFetchAllowed(Trust: Pointer; Allow: Boolean): cint; cdecl; external name '_SecTrustSetNetworkFetchAllowed';
-function SecTrustEvaluateWithError(Trust, Error: Pointer): Boolean; cdecl; external name '_SecTrustEvaluateWithError';
+{ FPC 3.2.2 lacks bindings for parts of the modern Security framework.
+  With cdecl, FPC adds the Mach-O symbol prefix at link time. }
+function CFDataCreate(Allocator, Bytes: Pointer; Count: PtrInt): Pointer; cdecl; external name 'CFDataCreate';
+function CFStringCreateWithCString(Allocator: Pointer; S: PAnsiChar; Encoding: cuint): Pointer; cdecl; external name 'CFStringCreateWithCString';
+function CFArrayCreate(Allocator, Values: Pointer; Count: PtrInt; Callbacks: Pointer): Pointer; cdecl; external name 'CFArrayCreate';
+procedure CFRelease(Obj: Pointer); cdecl; external name 'CFRelease';
+function SecCertificateCreateWithData(Allocator, Data: Pointer): Pointer; cdecl; external name 'SecCertificateCreateWithData';
+function SecPolicyCreateSSL(Server: Boolean; Host: Pointer): Pointer; cdecl; external name 'SecPolicyCreateSSL';
+function SecTrustCreateWithCertificates(Certs, Policy: Pointer; out Trust: Pointer): cint; cdecl; external name 'SecTrustCreateWithCertificates';
+function SecTrustSetNetworkFetchAllowed(Trust: Pointer; Allow: Boolean): cint; cdecl; external name 'SecTrustSetNetworkFetchAllowed';
+function SecTrustEvaluateWithError(Trust, Error: Pointer): Boolean; cdecl; external name 'SecTrustEvaluateWithError';
 
 procedure CheckSystemTrust(const Chain: TCertificateChain; const Host: string);
 const
