@@ -14,8 +14,9 @@ What happens between `Http.Get` and the `TResponse` you get back.
    before sending HTTP data. HTTP can use a configured proxy.
 3. **Follow redirects.** HTTPS cannot redirect to HTTP. Cookies are re-matched for each new URL, and
    explicit `Authorization` and `Cookie` headers are stripped on a change of origin.
-4. **Check the body.** A short fixed-length 2xx response is a network
-   failure, even when the status is 200. Retry eligible calls as described below.
+4. **Read the body.** Request-FP [decodes gzip and deflate](Request.md#response-compression)
+   as bytes arrive. It checks the wire length separately. A short fixed-length
+   2xx transfer is a network failure even when the status is 200.
 5. **Return.** Any HTTP status becomes a `TResponse`. A transport failure
    raises `ETimeoutError`, `ENetworkError`, or `ERequestError`, or fills
    `TRequestResult` for `Try*` methods.
@@ -31,7 +32,7 @@ no client object to free, and `Response.JSON` is owned by the response.
   retries if your service gives a repeated call additional side effects.
   POST and PATCH are never retried.
 - Retried: network errors, `429 Too Many Requests`, `503 Service
-  Unavailable`. Not retried: timeouts, certificate failures, other statuses.
+  Unavailable`. Not retried: timeouts, certificate failures, decoding errors and other statuses.
 - Waits double each time: 250 ms, then 500 ms by default.
 - `Retry-After` replaces the wait. If it is longer than the timeout, the
   response is returned straight away so your code can decide.
@@ -80,6 +81,7 @@ methods capture the message in `Error` and set `Success` to false.
 ```text
 Exception
 └── ERequestError        any Request-FP failure
+    ├── EContentDecodingError  invalid compressed data or decoding limit
     └── ENetworkError    connection, DNS, socket, TLS, server closed early
         ├── ECertificateError  trust or identity check failed
         └── ETimeoutError      connect timeout or I/O timeout

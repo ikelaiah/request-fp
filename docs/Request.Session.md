@@ -234,6 +234,17 @@ Response := Session.PostMultipart('/upload',
   [KV('file', 'avatar.png')]);
 ```
 
+## Response compression
+
+Sessions [decode gzip and deflate](Request.md#response-compression) automatically.
+The pool checks the number of bytes transferred before decompression so a
+compressed response can reuse the same connection on the next call.
+
+```pascal
+Session.SetHeader('Accept-Encoding', 'identity');  // ask for uncompressed data
+Response := Session.Get('/report', [KV('Accept-Encoding', 'gzip')]); // this call only
+```
+
 ## Downloads
 
 `Download` and `GetToStream` stream the body to a file or stream, with session
@@ -318,7 +329,7 @@ raise `ERequestError` while a proxy is set.
 
 ## Retries
 
-Sessions skip retries for certificate failures and timeouts. They retry
+Sessions skip retries for decoding errors, certificate failures and timeouts. They retry
 GET, HEAD, PUT and DELETE on other network errors, 429 and 503
 (2 retries, 250 ms then 500 ms), like the
 [stateless API](Request.md#retries):

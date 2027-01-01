@@ -16,7 +16,8 @@
 
 Request-FP is a synchronous HTTP client for Free Pascal. Use `Http` for a
 single call or `THttpSession` to reuse connections, headers and cookies.
-Both return a `TResponse` record that cleans up automatically.
+Both [decode gzip and deflate](docs/Request.md#response-compression)
+automatically and return a `TResponse` record that cleans up after itself.
 
 [First request](docs/getting-started.md) · [Cheat sheet](docs/cheat-sheet.md) · [Sessions](docs/Request.Session.md) · [API reference](docs/Request.md)
 
@@ -59,6 +60,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Inspect an answer | `r.status_code`, `r.text`, `r.json()` | `R.StatusCode`, `R.Text`, `R.JSON` |
 | Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
 | Verify HTTPS | Enabled by default | Enabled by default |
+| Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
 | Stream to disk | `stream=True` and `iter_content()` | `Http.Download(URL, FilePath)` |
 
@@ -167,9 +169,12 @@ path.
 Response := Http.Download('https://example.com/big.zip', 'big.zip');
 ```
 
-The body is streamed to disk, not held in memory. The file is replaced only
-when a 2xx download completes. Pass a progress procedure as a third argument
-to track it.
+`Download` writes the body to disk as it arrives and replaces the file
+only after a complete 2xx response. A progress callback reports bytes
+written. For compressed responses the decoded total is unknown.
+
+Use `Download` or `GetToStream` for large files. Buffered compressed responses
+have a [64 MiB decoded limit](docs/Request.md#response-compression).
 
 ## Handling success and errors
 
@@ -209,7 +214,8 @@ Catch a narrower class when you need to react differently:
 - `ETimeoutError` for a connect or I/O timeout.
 - `ENetworkError` for connection, DNS, socket or TLS failures. It is the
   parent of both errors above.
-- `ERequestError`: base class for everything Request-FP raises.
+- `EContentDecodingError` for invalid compressed data or a decoding limit.
+- `ERequestError` is the base class for all Request-FP errors.
 
 `Http.SetTimeout(Milliseconds)` sets the I/O timeout for stateless requests
 (default 30000; 0 waits forever).
@@ -277,14 +283,14 @@ complete API.
 
 ## Installation
 
-1. Clone this repository or copy `Request.pas` and `Request.TLS.pas` from
-   `src`. Add `Request.Session.pas` for session support.
+1. Clone this repository or copy `Request.pas`, `Request.TLS.pas` and
+   `Request.Compression.pas` from `src`. Add `Request.Session.pas` for sessions.
 2. Add the `src` directory to the project's unit search path.
 3. Add `Request` to your `uses` clause.
 
 Requirements:
 
-- Free Pascal 3.2.2+ or Lazarus 4.8+
+- Free Pascal 3.2.2+ or Lazarus 4.8+ with the FPC PasZLib units
 - Windows, Linux, or macOS
 - OpenSSL libraries for HTTPS
 

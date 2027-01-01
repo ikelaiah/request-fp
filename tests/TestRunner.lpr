@@ -9,6 +9,7 @@ uses
   Classes
   , consoletestrunner
   , Request.Test
+  , Request.Compression.Test
   , Request.TLS.Test
   , Request.Session.Test;
 

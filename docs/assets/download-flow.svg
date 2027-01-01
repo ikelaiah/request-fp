@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="340" viewBox="0 0 1000 340" role="img" aria-labelledby="df-title df-desc">
   <title id="df-title">How Http.Download keeps files safe</title>
-  <desc id="df-desc">Bytes stream from the server into file.&lt;id&gt;.part as they arrive, reporting OnProgress with received and total bytes. A complete 2xx response renames the part file to file.zip. An error status, a cancel from the progress callback, or a body shorter than Content-Length deletes the part file and leaves any existing file.zip untouched.</desc>
+  <desc id="df-desc">Request-FP decodes gzip or deflate as bytes stream from the server into file.&lt;id&gt;.part as they arrive, reporting OnProgress with received and total bytes. A complete 2xx response renames the part file to file.zip. An error status, a cancel from the progress callback, or a body shorter than Content-Length deletes the part file and leaves any existing file.zip untouched.</desc>
   <style>
     .bg { fill: #FFFFFF; stroke: #E2E8F0; }
     .t { fill: #0F172A; }
@@ -55,8 +55,8 @@
   <rect x="232" y="172" width="22" height="16" rx="3" class="chunk"/>
   <rect x="274" y="172" width="22" height="16" rx="3" class="chunk"/>
   <rect x="316" y="172" width="22" height="16" rx="3" class="chunk"/>
-  <text x="267" y="160" font-size="12.5" text-anchor="middle" class="m">bytes as they arrive</text>
-  <text x="267" y="212" font-size="12" text-anchor="middle" class="m">little memory used</text>
+  <text x="267" y="160" font-size="12.5" text-anchor="middle" class="m">decode as bytes arrive</text>
+  <text x="267" y="212" font-size="12" text-anchor="middle" class="m">gzip or deflate</text>
 
   <!-- Part file -->
   <path d="M378 128H500L530 158V232H378Z" class="doc" stroke-width="1.5"/>
@@ -79,7 +79,7 @@
   <text x="664" y="140" font-size="12.5" class="m">status and headers in the TResponse</text>
 
   <rect x="644" y="206" width="324" height="96" rx="14" class="err" stroke-width="1.5"/>
-  <text x="664" y="234" font-size="15" font-weight="700" class="errt">HTTP error, cancellation or short body</text>
+  <text x="664" y="234" font-size="15" font-weight="700" class="errt">HTTP, transfer or decoding failure</text>
   <text x="664" y="256" font-size="12.5" class="m">delete <tspan class="mono">file.&lt;id&gt;.part</tspan></text>
   <text x="664" y="276" font-size="12.5" class="m">an existing <tspan class="mono">file.zip</tspan> is untouched</text>
   <text x="664" y="294" font-size="12.5" class="m">HTTP error body in Response.Text</text>

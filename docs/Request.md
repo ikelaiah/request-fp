@@ -235,6 +235,63 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 - Files are streamed from disk while sending, so large uploads use little
   memory. They are opened before the request starts and closed when it ends.
 
+### Response compression
+
+`Http` and `THttpSession` send `Accept-Encoding: gzip, deflate` by default.
+Read the response as usual. Request-FP decompresses the body before you
+read `Text`, `JSON` or `Bytes`, including on HTTP error responses.
+
+Try this with the [local server](getting-started.md#1-start-the-local-server).
+Save it as `compression.pas` and compile with `fpc -Fusrc compression.pas`.
+
+```pascal
+program compression;
+
+{$mode objfpc}{$H+}
+
+uses Request;
+
+var
+  R: TResponse;
+begin
+  R := Http.Get('http://127.0.0.1:18080/gzip');
+  R.RaiseForStatus;
+  WriteLn('Encoding   ', R.HeaderValue('Content-Encoding'));
+  WriteLn('Body       ', R.Text);
+  WriteLn('Message    ', R.JSON.GetPath('message').AsString);
+end.
+```
+
+```text
+Encoding   gzip
+Body       {"message":"hello"}
+Message    hello
+```
+
+Try `/deflate` in place of `/gzip`. The encoding changes and the message stays
+the same. Headers always describe what the server sent. For a compressed
+response, `Content-Length` is the compressed size and `Length(R.Bytes)` is
+the size after decoding.
+
+**Requesting an uncompressed response.** A header you supply takes precedence.
+
+```pascal
+R := Http.Get(URL, [KV('Accept-Encoding', 'identity')]);
+```
+
+The server chooses the representation. Even if it ignores the preference,
+Request-FP follows the response's `Content-Encoding`. It recognizes `gzip`,
+`x-gzip`, zlib-wrapped `deflate` and legacy raw DEFLATE. A `.gz` file served
+as `application/gzip` without content encoding remains a gzip file. If any
+coding is unknown, the entire encoded body passes through unchanged.
+
+**Limits and failures.** Request-FP decodes up to five layers in reverse
+order. Buffered decoded bodies, including error bodies, are limited to
+64 MiB. Use `Download` or `GetToStream` for larger successful responses.
+A corrupt or incomplete compressed stream or a decoding limit raises
+`EContentDecodingError`. This failure is never retried. A `Try*` call instead
+returns `Success = False`, status zero and the message in `Error`.
+
 ### Downloads and streaming
 
 `Download` and `GetToStream` write the body as it arrives, so large files
@@ -267,11 +324,13 @@ if not Response.OK then
   completion. A failed replacement leaves the original file in place.
 - Any other status leaves `FilePath` (or `Stream`) untouched and puts the
   error body in `Response.Text`. On a 2xx, `Response.Text` is empty.
-- `OnProgress` is a plain procedure or a method (`of object`):
-  `procedure(Received, Total: Int64)`. `Total` is `-1` when the server sends
-  no `Content-Length`.
+- A progress callback can be a procedure or method with the signature
+  `procedure(Received, Total: Int64)`. `Received` counts decoded bytes written.
+  `Total` is `-1` during decompression or when no `Content-Length` is available.
 - Raise an exception in `OnProgress` to cancel; the partial file is deleted.
-- A body shorter than `Content-Length` raises `ENetworkError`.
+- A short fixed-length 2xx transfer raises `ENetworkError`. Request-FP
+  compares the wire length before decompression. A decoding failure also
+  discards the partial file and preserves any existing destination.
 - `GetToStream` writes at the stream's current position. If a transfer fails,
   bytes already written stay in the stream.
 - `TryDownload` and `TryGetToStream` take the same arguments and return
@@ -375,8 +434,8 @@ function Bytes: TBytes;
 - `HeaderValues` returns every value of a repeated header such as
   `Set-Cookie`; `HeaderNames` lists header names once each, in order.
 - `RaiseForStatus` raises `ERequestError` for a status outside 200..299.
-- `SaveToFile`, `SaveToStream`, and `Bytes` give the body bytes exactly as
-  received, so they are safe for binary downloads.
+- `SaveToFile`, `SaveToStream` and `Bytes` preserve the body bytes after
+  [content decoding](#response-compression), without text conversion.
 
 The response owns the value returned by `JSON`. Do not free that value or a
 child obtained with `FindPath`. Both become invalid when the response is
@@ -413,6 +472,7 @@ Stateless methods separate transport success from HTTP status:
   - `ECertificateError` for a failed certificate, name or CA bundle check;
   - `ENetworkError` (parent of both) for other connection, DNS,
     socket, or TLS failures;
+  - `EContentDecodingError` for invalid compressed data or a decoding limit
   - plain `ERequestError` for other request errors.
 - A server response such as 404 or 500 is returned as `TResponse`.
 - Call `Response.RaiseForStatus` if your application wants non-2xx responses

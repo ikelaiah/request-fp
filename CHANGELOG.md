@@ -15,6 +15,12 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Stateless calls and sessions negotiate and decode gzip and deflate by
+  default. Downloads decode incrementally. Progress reports decoded bytes
+  and an unknown total for compressed bodies. Buffered decoding is limited
+  to 64 MiB. Invalid compressed data raises `EContentDecodingError`.
+  When copying units manually, include `Request.Compression.pas`.
+  See [response compression](docs/Request.md#response-compression).
 - `THttpSession` automatically pools HTTP/1.1 connections by origin, including
   verified HTTPS connections. Use `SetPoolSize` to change the default limit
   of 10 idle origins or disable pooling with zero. `Close` releases sockets
