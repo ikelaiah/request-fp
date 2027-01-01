@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="340" viewBox="0 0 1000 340" role="img" aria-labelledby="df-title df-desc">
   <title id="df-title">How Http.Download keeps files safe</title>
-  <desc id="df-desc">Bytes stream from the server into file.zip.part as they arrive, reporting OnProgress with received and total bytes. A complete 2xx response renames the part file to file.zip. An error status, a cancel from the progress callback, or a body shorter than Content-Length deletes the part file and leaves any existing file.zip untouched.</desc>
+  <desc id="df-desc">Bytes stream from the server into file.&lt;id&gt;.part as they arrive, reporting OnProgress with received and total bytes. A complete 2xx response renames the part file to file.zip. An error status, a cancel from the progress callback, or a body shorter than Content-Length deletes the part file and leaves any existing file.zip untouched.</desc>
   <style>
     .bg { fill: #FFFFFF; stroke: #E2E8F0; }
     .t { fill: #0F172A; }
@@ -61,8 +61,8 @@
   <!-- Part file -->
   <path d="M378 128H500L530 158V232H378Z" class="doc" stroke-width="1.5"/>
   <path d="M500 128V158H530" class="doc" stroke-width="1.5"/>
-  <text x="454" y="190" font-size="14" font-weight="700" text-anchor="middle" class="t mono">file.zip.part</text>
-  <text x="454" y="210" font-size="11.5" text-anchor="middle" class="m">growing</text>
+  <text x="454" y="190" font-size="14" font-weight="700" text-anchor="middle" class="t mono">file.&lt;id&gt;.part</text>
+  <text x="454" y="210" font-size="11.5" text-anchor="middle" class="m">unique per transfer</text>
 
   <!-- Progress -->
   <rect x="330" y="70" width="248" height="34" rx="17" class="prog" stroke-width="1.5"/>
@@ -79,8 +79,8 @@
   <text x="664" y="140" font-size="12.5" class="m">status and headers in the TResponse</text>
 
   <rect x="644" y="206" width="324" height="96" rx="14" class="err" stroke-width="1.5"/>
-  <text x="664" y="234" font-size="15" font-weight="700" class="errt">Error status, cancel, or short body</text>
-  <text x="664" y="256" font-size="12.5" class="m">delete <tspan class="mono">file.zip.part</tspan></text>
+  <text x="664" y="234" font-size="15" font-weight="700" class="errt">HTTP error, cancellation or short body</text>
+  <text x="664" y="256" font-size="12.5" class="m">delete <tspan class="mono">file.&lt;id&gt;.part</tspan></text>
   <text x="664" y="276" font-size="12.5" class="m">an existing <tspan class="mono">file.zip</tspan> is untouched</text>
-  <text x="664" y="294" font-size="12.5" class="m">error body in Response.Text</text>
+  <text x="664" y="294" font-size="12.5" class="m">HTTP error body in Response.Text</text>
 </svg>

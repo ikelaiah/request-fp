@@ -4,6 +4,14 @@ Each subdirectory contains a Lazarus project demonstrating one Request-FP
 task. The examples call `https://httpbin.org`, so running most of them requires
 network access.
 
+## Run locally
+
+Start `python tests/http_fixture.py` in the repository root. In a second
+terminal, run the built `easy_get` with `http://127.0.0.1:18080/get` as its
+first argument. It prints the status and echoed query, and exits with code 1
+on a request, status or JSON error. The [walkthrough](../docs/getting-started.md)
+shows the exact commands and expected output.
+
 ## Build all examples
 
 From the repository root, use the script for your shell.

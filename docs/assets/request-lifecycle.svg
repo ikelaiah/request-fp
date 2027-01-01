@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="388" viewBox="0 0 1000 388" role="img" aria-labelledby="lc-title lc-desc">
   <title id="lc-title">From Http.Get to TResponse</title>
-  <desc id="lc-desc">Your code calls Http.Get or a session method. Request-FP builds the request, connects with OpenSSL for https or through a proxy for http, follows redirects while re-matching cookies and dropping Authorization on a new host, and retries GET, HEAD, PUT and DELETE on network errors, 429 and 503. The server's answer, whatever its status, returns as a TResponse. A transport failure raises ETimeoutError, ENetworkError or ERequestError, or sets Success to False for Try methods.</desc>
+  <desc id="lc-desc">Your code calls Http.Get or a session method. Request-FP builds the request, verifies the chain and host for HTTPS or uses an optional proxy for HTTP, follows redirects while re-matching cookies and dropping Authorization on a change of origin, and retries GET, HEAD, PUT and DELETE on transient network errors, 429 and 503. Timeouts and certificate failures end the request. The server's answer, whatever its status, returns as a TResponse. A transport failure raises ETimeoutError, ENetworkError or ERequestError, or sets Success to False for Try methods.</desc>
   <style>
     .bg { fill: #FFFFFF; stroke: #E2E8F0; }
     .box { fill: #F8FAFC; stroke: #CBD5E1; }
@@ -61,19 +61,19 @@
   <!-- Connect -->
   <rect x="351" y="98" width="140" height="80" rx="12" class="box" stroke-width="1.5"/>
   <text x="421" y="128" font-size="15" font-weight="700" text-anchor="middle" class="t">2 Connect</text>
-  <text x="421" y="150" font-size="12" text-anchor="middle" class="m">OpenSSL for https</text>
-  <text x="421" y="166" font-size="12" text-anchor="middle" class="m">proxy for http</text>
+  <text x="421" y="150" font-size="12" text-anchor="middle" class="m">verify HTTPS peer</text>
+  <text x="421" y="166" font-size="12" text-anchor="middle" class="m">proxy for HTTP</text>
 
   <!-- Redirects -->
   <rect x="511" y="98" width="150" height="80" rx="12" class="box" stroke-width="1.5"/>
   <text x="586" y="128" font-size="15" font-weight="700" text-anchor="middle" class="t">3 Redirects</text>
   <text x="586" y="150" font-size="12" text-anchor="middle" class="m">re-match cookies,</text>
-  <text x="586" y="166" font-size="12" text-anchor="middle" class="m">drop auth off-host</text>
+  <text x="586" y="166" font-size="12" text-anchor="middle" class="m">check origin</text>
 
   <!-- Retry -->
   <rect x="681" y="98" width="130" height="80" rx="12" class="box" stroke-width="1.5"/>
   <text x="746" y="128" font-size="15" font-weight="700" text-anchor="middle" class="t">4 Retry?</text>
-  <text x="746" y="150" font-size="12" text-anchor="middle" class="m">safe methods on</text>
+  <text x="746" y="150" font-size="12" text-anchor="middle" class="m">idempotent calls</text>
   <text x="746" y="166" font-size="12" text-anchor="middle" class="m">network, 429, 503</text>
 
   <!-- Server -->

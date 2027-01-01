@@ -1,5 +1,33 @@
 # Technical details
 
+## HTTPS verification
+
+`Request.TLS` supplies an OpenSSL socket handler for HTTPS connections,
+including redirects from HTTP. It completes verification inside `Connect`,
+before FPC writes a request. It uses the destination socket's hostname,
+independent of custom HTTP headers.
+
+- **Linux** uses [OpenSSL's default verify paths](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/).
+  OpenSSL verifies the chain during the handshake.
+- **Windows** passes the leaf and untrusted intermediates to
+  [CryptoAPI's SSL policy](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certverifycertificatechainpolicy)
+  with server authentication as the expected use. Both the API result and
+  policy status must indicate success.
+- **macOS** evaluates the presented certificates with a server SSL policy
+  and [SecTrustEvaluateWithError](https://developer.apple.com/documentation/security/sectrustevaluatewitherror(_:_:)).
+- **Explicit CA bundle** selects OpenSSL chain verification against that
+  file on all three platforms. It leaves other clients' trust stores alone.
+
+The native engines evaluate the chain after the TLS handshake and before
+the socket is returned to the HTTP client. Servers should supply their
+intermediates. Request-FP does not require online revocation checks.
+
+All paths use [OpenSSL identity checks](https://docs.openssl.org/3.3/man3/X509_check_host/)
+against the leaf certificate. They distinguish DNS and IP SANs and reject
+common-name fallback and partial-label wildcards. Missing OpenSSL functions
+fail verification. The functions are resolved from the library handles
+already loaded by FPC.
+
 ## Windows OpenSSL 3 loading with FPC 3.2.2
 
 FPC 3.2.2's `openssl` unit contains OpenSSL 3-compatible entry points, but

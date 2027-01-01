@@ -29,7 +29,7 @@ var
   Response: TResponse;
 begin
   try
-    // The body goes straight to disk: download.bin.part, renamed when done.
+    // The temporary file replaces download.bin only after a complete 2xx response.
     Response := Http.Download(URL, FilePath, @ShowProgress);
     WriteLn;
     if Response.OK then

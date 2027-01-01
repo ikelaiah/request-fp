@@ -1,22 +1,22 @@
 # Request-FP
 
-An easy, memory-safe HTTP client for Free Pascal. One line per request, no
-objects to free, and sensible behaviour when the network is not.
+Make an HTTP request, inspect its status and read the body. The response
+record owns the body and any JSON you parse. It cleans up when it goes out
+of scope.
 
 ```pascal
-uses Request;
-
-var
-  Response: TResponse;
-begin
-  Response := Http.Get('https://api.example.com/users');
-  Response.RaiseForStatus;
-  WriteLn(Response.JSON.FindPath('[0].name').AsString);
-end.
+Response := Http.Get('http://127.0.0.1:18080/health');
+Response.RaiseForStatus;
+WriteLn('HTTP ', Response.StatusCode, '  ', Response.Text);
 ```
 
-There is no client to create and nothing to free: `TResponse` cleans itself
-up, including its parsed JSON.
+```text
+HTTP 200  ok
+```
+
+[Run this example locally](getting-started.md) with the included test server.
+HTTPS calls automatically check the certificate chain and hostname using
+[platform trust stores](SSL-HTTPS-GUIDE.md#server-identity).
 
 ## What you get
 
@@ -26,9 +26,9 @@ up, including its parsed JSON.
 | Forms and files | `PostForm`, `PostMultipart` (files streamed from disk) |
 | Large downloads | `Http.Download(URL, FilePath, @ShowProgress)` |
 | Shared state | `THttpSession`: base URL, headers, cookies, auth |
-| Flaky networks | Automatic retries for safe methods, `Retry-After`, timeouts |
+| Flaky networks | Automatic retries for idempotent methods, `Retry-After`, timeouts |
 | Clear failures | `ETimeoutError`, `ENetworkError`, `ERequestError`, or `Try*` results |
-| HTTPS | OpenSSL 3 found automatically on Windows, Linux, and macOS |
+| HTTPS | [OpenSSL setup and limitations](SSL-HTTPS-GUIDE.md) |
 
 ![A request travels from your code through Request-FP to the server and back as a TResponse or a typed error](assets/request-lifecycle.svg)
 
@@ -36,7 +36,7 @@ up, including its parsed JSON.
 
 - **New here?** [Getting started](getting-started.md) takes you from install
   to a working session in a few minutes.
-- **Need a reminder?** The [cheat sheet](cheat-sheet.md) fits on one screen.
+- **Need a reminder?** The [cheat sheet](cheat-sheet.md) groups common calls by task.
 - **One-off calls:** [Stateless requests](Request.md) covers every `Http`
   method, downloads, retries, and the error policy.
 - **Logins and APIs:** [Sessions](Request.Session.md) keep cookies, headers,

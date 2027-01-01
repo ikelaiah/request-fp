@@ -41,6 +41,10 @@ TKeyValue.Create('Authorization', 'Bearer ' + Token)
 
 ### GET
 
+Parameters are inserted before a URL fragment and appended to any existing
+query. For instance, `GetWithParams('/items?page=1#top', [KV('q', 'a b')])`
+on a session sends `/items?page=1&q=a%20b`. The fragment stays local.
+
 ```pascal
 Http.Get(URL)
 Http.Get(URL, Headers)
@@ -173,8 +177,10 @@ Http.Get(URL, [KVBearer(Token)]);
 Http.Get(URL, [KVBasic('user', 'secret')]);
 ```
 
-`Authorization` is dropped when a redirect goes to a different host, so
-credentials are not sent to another server.
+A change of scheme, host or effective port during a redirect drops explicit
+`Authorization` and `Cookie` headers. Other custom headers can follow the
+redirect. Avoid putting credentials in them. See [server identity](SSL-HTTPS-GUIDE.md#server-identity)
+before using authentication over HTTPS.
 
 ### Proxy
 
@@ -256,8 +262,9 @@ if not Response.OK then
   WriteLn('Failed: ', Response.StatusCode, ' ', Response.Text);
 ```
 
-- Only a 2xx body is saved. It goes to `FilePath + '.part'` and replaces
-  `FilePath` once complete, so an existing file is never left half-written.
+- Only a 2xx body is saved. Each download uses a unique sibling named
+  `FilePath.<id>.part` and replaces the destination in one rename after
+  completion. A failed replacement leaves the original file in place.
 - Any other status leaves `FilePath` (or `Stream`) untouched and puts the
   error body in `Response.Text`. On a 2xx, `Response.Text` is empty.
 - `OnProgress` is a plain procedure or a method (`of object`):
@@ -345,6 +352,7 @@ Text: string
 JSON: TJSONData
 OK: Boolean
 
+function TryJSON(out Value: TJSONData): Boolean;
 function HeaderValue(const Name: string): string;
 function HeaderValues(const Name: string): TStringArray;
 function HeaderNames: TStringArray;
@@ -358,6 +366,9 @@ function Bytes: TBytes;
 - `Text` is the response body decoded as UTF-8.
 - `JSON` lazily parses `Text`. An empty body returns `nil`; a non-empty invalid
   body raises `ERequestError` with a `JSON Parse Error` prefix.
+- `TryJSON` returns the same parsed object through `Value`. For an empty body
+  or a parse error it returns `False` and sets `Value` to `nil`. A JSON literal
+  `null` parses successfully with type `jtNull`.
 - `OK` and `IsSuccessStatus` are true for HTTP status 200 through 299.
 - `HeaderValue` performs a case-insensitive response-header lookup and returns
   an empty string when the header is absent (first value if repeated).
@@ -368,7 +379,18 @@ function Bytes: TBytes;
   received, so they are safe for binary downloads.
 
 The response owns the value returned by `JSON`. Do not free that value or a
-child obtained with `FindPath`.
+child obtained with `FindPath`. Both become invalid when the response is
+reassigned or leaves scope.
+
+```pascal
+// Add fpjson to uses and declare Data, Name: TJSONData.
+if Response.TryJSON(Data) then
+begin
+  Name := Data.FindPath('user.name');
+  if Assigned(Name) and (Name.JSONType = jtString) then
+    WriteLn(Name.AsString);
+end;
+```
 
 ## TRequestResult
 
@@ -388,14 +410,16 @@ Stateless methods separate transport success from HTTP status:
 
 - Network, TLS, timeout, and request failures raise `ERequestError`:
   - `ETimeoutError` for a connect timeout or an I/O timeout;
-  - `ENetworkError` (parent of `ETimeoutError`) for other connection, DNS,
+  - `ECertificateError` for a failed certificate, name or CA bundle check;
+  - `ENetworkError` (parent of both) for other connection, DNS,
     socket, or TLS failures;
   - plain `ERequestError` for other request errors.
 - A server response such as 404 or 500 is returned as `TResponse`.
 - Call `Response.RaiseForStatus` if your application wants non-2xx responses
   to raise.
 - Use a `Try*` method when request exceptions should be captured in a result.
-- A connection closed without any response raises `ENetworkError`.
+- A connection closed without any response or a short fixed-length 2xx
+  body raises `ENetworkError` after any applicable retries.
 
 ## Retries
 
@@ -404,7 +428,7 @@ go unnoticed:
 
 - **Methods:** GET, HEAD, PUT, and DELETE only. POST and PATCH are never
   retried, because repeating them can duplicate an action.
-- **When:** network errors (not timeouts), `429 Too Many Requests`, and
+- **When:** network errors excluding timeouts and certificate failures, `429 Too Many Requests`, and
   `503 Service Unavailable`.
 - **How often:** 2 retries; waits 250 ms, then 500 ms.
 - **Retry-After:** honoured, in seconds or as a date. If it is longer than
@@ -418,9 +442,27 @@ Http.SetRetry(0, 0);    // disable
 WriteLn(Http.GetRetryCount, ' retries, first delay ', Http.GetRetryDelay, ' ms');
 ```
 
-Sessions have their own `Session.SetRetry` with the same defaults.
+Each retry starts at the original URL with the original request headers.
+It does not forward headers or cookies from the last redirect target back
+to the first server. Sessions have their own `Session.SetRetry` with the
+same defaults.
 
 ## HTTPS
+
+Certificate and hostname verification are enabled automatically. HTTPS
+redirects must stay on HTTPS. A verification failure raises
+`ECertificateError` or returns a failed `TRequestResult` for `Try*` calls.
+
+To use a private CA for all stateless calls, configure it during startup.
+
+```pascal
+Http.SetCABundle('company-roots.pem');
+WriteLn(Http.GetCABundle);
+Http.SetCABundle('');  // restore platform trust
+```
+
+A non-empty path replaces the default roots. For a single internal service,
+use a [dedicated session](Request.Session.md#https-trust) instead.
 
 Request-FP uses FPC's OpenSSL support. On Windows, it automatically works
 around FPC 3.2.2's DLL-name issue by selecting the standard OpenSSL 3 names

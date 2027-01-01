@@ -7,10 +7,10 @@ Thank you for helping make Request-FP easier and more reliable.
 - Free Pascal 3.2.2+
 - Lazarus 4.8+
 - `lazbuild` available on `PATH`
-- OpenSSL libraries for HTTPS integration tests
+- Python 3.8+ and the OpenSSL 3 libraries and CLI for the local HTTPS tests
 - Git
 
-The project is currently tested on Windows and Linux.
+CI runs on Windows, Linux and macOS.
 
 ## Get started
 
@@ -59,8 +59,11 @@ by Git.
 
 ## Build and run the tests
 
-Use the run scripts. They build the FPCUnit runner, start the local test
-server (`tests/http_fixture.py`, needs Python 3), and run every test:
+The run scripts start `tests/http_fixture.py` and use `tests/with_tls.py`
+to generate temporary CA, intermediate and server certificates. The TLS
+suite runs against loopback servers without modifying system trust. Use
+OpenSSL 3 on `PATH` (on macOS, prepend `$(brew --prefix openssl@3)/bin`).
+Running the test executable directly skips the TLS suite.
 
 ```bash
 ./run-tests.sh                # Linux, macOS, Git Bash
