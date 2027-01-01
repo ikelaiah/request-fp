@@ -208,6 +208,10 @@ begin
   // Optional private CA instead of the system roots
   Session.SetCABundle('company-roots.pem');
   Session.SetCABundle('');  // restore system trust
+  // Mutual TLS with a separate unencrypted key or one combined PEM
+  // Session.SetClientCertificate('client-chain.pem', 'client.key');
+  // Session.SetClientCertificate('client.pem');
+  // Session.SetClientCertificate('');  // clear the client identity
   // Session.SetTrustEnv(False);           // ignore proxy variables for this session
   // Session.SetProxy('proxy.local', 3128); // HTTP and HTTPS
   Session.SetPoolSize(4); // optional, default 10 idle origins, 0 disables reuse

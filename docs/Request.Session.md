@@ -111,8 +111,9 @@ connections to the fixture. Ordinary servers need no special headers.
   chunk trailers unread.
 - Redirects check the destination at every hop. Only the final connection
   can return to the pool, under its own origin.
-- Calling `SetCABundle` or `SetProxy` closes idle connections. If you replace
-  a PEM file in place, call `Close` to force a new handshake.
+- Calling `SetCABundle`, `SetClientCertificate` or `SetProxy` closes idle
+  connections. If you replace a PEM file in place, call `Close` to force
+  a new handshake.
 
 See [session connection lifetime](TECHNICAL-DETAILS.md#session-connection-lifetime)
 for the implementation and retry rules.
@@ -392,6 +393,28 @@ The file replaces the default roots for this session and its redirects.
 Hostname checks remain mandatory. Copies inherit the path, and `Init`
 resets it. See [private certificate authorities](SSL-HTTPS-GUIDE.md#private-certificate-authorities).
 
+## Client certificates
+
+Use `SetClientCertificate` when a service requires [mutual TLS](SSL-HTTPS-GUIDE.md#mutual-tls).
+The session presents its identity only when the verified server requests it.
+
+```pascal
+Session.SetBaseURL('https://api.internal.example');
+Session.SetClientCertificate('client-chain.pem', 'client.key');
+Response := Session.Get('/profile');
+Response.RaiseForStatus;
+```
+
+Pass a single path for a combined PEM chain and unencrypted key.
+`SetClientCertificate('')` clears the identity. Calling the setter
+closes idle connections, including when you reload the same files.
+
+The session binds the identity to its base origin, or to the first HTTPS
+call if you omit the base URL. Changing the base URL does not move an
+existing identity. Use a separate session for another service. A copy
+inherits the paths and origin with an empty connection pool. `Init` clears
+the identity. Sessions are independent of `Http.SetClientCertificate`.
+
 ## Proxy
 
 Every session starts with `TrustEnv = True` and reads
@@ -539,6 +562,8 @@ THttpSession = record
   procedure SetUserAgent(const UserAgent: string);
   procedure SetTimeout(Timeout: Integer);
   procedure SetCABundle(const FilePath: string);
+  procedure SetClientCertificate(const CertificateFile: string;
+    const KeyFile: string = '');
   procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
   procedure SetRedirects(AllowRedirects: Boolean; MaxRedirects: Integer = 16);
   procedure SetConnectTimeout(Timeout: Integer);

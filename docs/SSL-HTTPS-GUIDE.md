@@ -91,6 +91,103 @@ For a long-running service, use an absolute path and configure global
 settings before starting worker threads. Sessions start with system trust,
 independent of `Http`. Calling `Session.Init` also restores system trust.
 
+## Mutual TLS
+
+Some services ask your application to identify itself during the TLS
+handshake. With mutual TLS (mTLS), both sides check a certificate.
+Request-FP still verifies the server's name and certificate chain.
+
+```text
+Your application                                 Service
+       │──── start TLS for api.internal.example ─────►│
+       │◄─── server chain and client cert request ────│
+       │ verify the service                           │
+       │──── client chain and proof of key use ──────►│
+       │                           verify the client  │
+       │──── GET /profile ───────────────────────────►│
+       │◄─── 200 OK ──────────────────────────────────│
+```
+
+The private key stays on the client. Configure a dedicated session so
+only the intended service can request the certificate.
+
+```pascal
+Session.SetBaseURL('https://api.internal.example');
+Session.SetClientCertificate('client-chain.pem', 'client.key');
+Response := Session.Get('/profile');
+Response.RaiseForStatus;
+```
+
+### Which files do I need?
+
+| File | Contents | Where it goes |
+| --- | --- | --- |
+| `client-chain.pem` | Client certificate first, followed by any intermediate certificates in order | First argument to `SetClientCertificate` |
+| `client.key` | Matching unencrypted PEM private key | Second argument to `SetClientCertificate` |
+| `company-roots.pem` | Trusted roots for verifying the server, only if system trust is insufficient | `SetCABundle` |
+
+If the client chain and key are in **one PEM file**, use
+`Session.SetClientCertificate('client.pem')`. Request-FP accepts the
+[PEM formats used by Requests](https://requests.readthedocs.io/en/latest/user/advanced/#client-side-certificates).
+Encrypted private keys and PKCS#12 files are unsupported. Request-FP
+never prompts for a passphrase. Use absolute paths in services, restrict
+key access to the service account and keep private keys out of source control.
+
+### Scope and rotation
+
+- A session binds its certificate to the base URL's scheme, host and
+  effective port. Without a base URL, the first direct HTTPS call selects
+  the origin. Set the HTTPS base URL first when possible.
+- A redirect to another origin disables the client identity for the rest
+  of that chain. This also applies to HTTP redirects to HTTPS. Direct
+  HTTP calls do not load certificate files.
+- `Session.SetClientCertificate('')` clears the identity. Changing or
+  clearing it closes idle connections. If files change in place, call
+  `Session.Close` so the next handshake reads the replacement.
+- `Http.SetClientCertificate` applies to **all stateless HTTPS calls**
+  until cleared. Use it only when you control all their destinations.
+  New sessions start without a client certificate.
+
+### Try mutual TLS locally
+
+Save this as `mtls_demo.pas` in the repository root. The test harness
+creates a temporary CA, an HTTPS server that requires a client certificate
+and a client named `device`. It removes the files when the program exits.
+
+```pascal
+program mtls_demo;
+
+{$mode objfpc}{$H+}
+
+uses SysUtils, Request, Request.Session;
+
+var
+  Session: THttpSession;
+  R: TResponse;
+begin
+  Session.SetBaseURL('https://localhost:' +
+    GetEnvironmentVariable('REQUEST_FP_TEST_TLS_MTLS'));
+  Session.SetCABundle(GetEnvironmentVariable('REQUEST_FP_TEST_CA'));
+  Session.SetClientCertificate(
+    GetEnvironmentVariable('REQUEST_FP_TEST_CLIENT_CERT'),
+    GetEnvironmentVariable('REQUEST_FP_TEST_CLIENT_KEY'));
+  R := Session.Get('/health');
+  R.RaiseForStatus;
+  WriteLn(R.StatusCode, '  ', R.Text, '  client=', R.HeaderValue('X-Fixture-Client'));
+end.
+```
+
+Compile with `fpc -Fusrc mtls_demo.pas`. With Python and OpenSSL 3 on
+your PATH, run `python tests/with_tls.py .\mtls_demo.exe` on Windows or
+`python3 tests/with_tls.py ./mtls_demo` on Linux and macOS.
+
+```text
+200  ok  client=device
+```
+
+The fixture reports the identity it read from the TLS connection in
+`X-Fixture-Client`. This header is specific to the example server.
+
 ## Handling a failed check
 
 `ECertificateError` inherits from `ENetworkError`. Catch it first to separate
@@ -101,7 +198,7 @@ certificate check.
 try
   Response := Http.Get(URL);
 except
-  on E: ECertificateError do WriteLn('Check server identity: ', E.Message);
+  on E: ECertificateError do WriteLn('Check TLS certificates: ', E.Message);
   on E: ENetworkError do WriteLn('Connection failed: ', E.Message);
 end;
 ```
@@ -116,6 +213,9 @@ no HTTP response was accepted.
 | Untrusted chain or unknown issuer | Check that the server sends its intermediates and that the issuing root is trusted. Windows error `0x800B0109` indicates an untrusted root. |
 | Expired or not yet valid | Check the system clock and validity dates throughout the chain. |
 | Cannot load the PEM CA bundle | Check the path, read permissions and PEM format. |
+| Cannot load the PEM client chain | Check that the first file contains the client certificate and the process can read it. |
+| Matching unencrypted private key required | Check the key path, file format and whether the key belongs to the client certificate. |
+| Server closes the connection during authentication | Check that the server trusts the client issuer, the client chain includes intermediates and the certificate is valid for client authentication. A server rejection can surface as a network error before any HTTP response. |
 | Works locally but fails in a Linux container | Install CA certificates in the runtime image. Check `SSL_CERT_FILE` and `SSL_CERT_DIR` overrides. |
 
 `EnsureSSL` checks library loading. A successful HTTPS request also checks

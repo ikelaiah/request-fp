@@ -18,8 +18,8 @@ hostname, independent of custom HTTP headers and any configured proxy.
 - **Explicit CA bundle** selects OpenSSL chain verification against that
   file on all three platforms. It leaves other clients' trust stores alone.
 
-The native engines evaluate the chain after the TLS handshake and before
-the socket is returned to the HTTP client. Servers should supply their
+The native engines normally evaluate the chain after the TLS handshake and
+before the socket is returned to the HTTP client. Servers should supply their
 intermediates. Request-FP does not require online revocation checks.
 
 All paths use [OpenSSL identity checks](https://docs.openssl.org/3.3/man3/X509_check_host/)
@@ -27,6 +27,20 @@ against the leaf certificate. They distinguish DNS and IP SANs and reject
 common-name fallback and partial-label wildcards. Missing OpenSSL functions
 fail verification. The functions are resolved from the library handles
 already loaded by FPC.
+
+### Mutual TLS
+
+For [client authentication](SSL-HTTPS-GUIDE.md#mutual-tls), the socket
+handler loads the [PEM chain and private key](https://docs.openssl.org/3.0/man3/SSL_CTX_use_certificate/)
+on the individual OpenSSL connection and checks that they match.
+An [OpenSSL certificate callback](https://docs.openssl.org/3.0/man3/SSL_CTX_set_cert_cb/)
+runs the hostname and native trust checks before the client can present
+its identity. A failed check aborts the handshake. When the server does
+not request a client certificate, the usual post-handshake checks run.
+
+A cross-origin redirect disables client authentication for the remaining
+hops. If that chain returns to the original origin, the next direct call
+discards the anonymous socket before authenticating again.
 
 ## HTTP CONNECT
 

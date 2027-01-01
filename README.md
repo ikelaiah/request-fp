@@ -64,6 +64,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Check or override the charset | `r.encoding = 'windows-1252'` | `R.Encoding := 'windows-1252'` |
 | Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
 | Verify HTTPS | Enabled by default | Enabled by default |
+| [Mutual TLS](docs/SSL-HTTPS-GUIDE.md#mutual-tls) | [`session.cert = (cert, key)`](https://requests.readthedocs.io/en/latest/user/advanced/#client-side-certificates) | `Session.SetClientCertificate(Cert, Key)` |
 | [Digest authentication](docs/Request.md#digest-authentication) | [`auth=requests.auth.HTTPDigestAuth(user, password)`](https://requests.readthedocs.io/en/latest/user/authentication/#digest-authentication) | `Http.Get(URL, [KVDigest(User, Password)])` |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
@@ -105,6 +106,22 @@ Response := Http.Get('https://api.example.com/search',
 
 The second array is headers and the third is query parameters.
 `TKeyValue.Create(...)` remains available for existing code.
+
+### Authenticate with a client certificate
+
+For mutual TLS, give a dedicated session the client certificate chain
+and its matching unencrypted PEM key.
+
+```pascal
+Session.SetBaseURL('https://api.internal.example');
+Session.SetClientCertificate('client-chain.pem', 'client.key');
+Response := Session.Get('/profile');
+Response.RaiseForStatus;
+```
+
+If both are in one PEM file, use `Session.SetClientCertificate('client.pem')`.
+The session keeps the identity on that origin. Server verification stays
+enabled. [Try mutual TLS locally](docs/SSL-HTTPS-GUIDE.md#try-mutual-tls-locally).
 
 ### Digest authentication
 

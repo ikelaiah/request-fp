@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- [Mutual TLS](docs/SSL-HTTPS-GUIDE.md#mutual-tls) with
+  `Session.SetClientCertificate` and `Http.SetClientCertificate`. Use a
+  combined PEM or a certificate chain and separate unencrypted key. A
+  session keeps its identity scoped to one origin, including through CONNECT.
 - `Http` and `THttpSession` now read [proxy environment variables](docs/Request.md#proxy)
   by default. Existing programs that inherit `HTTP_PROXY` or `HTTPS_PROXY`
   may now use a proxy. Use `NO_PROXY` for exceptions or `SetTrustEnv(False)`

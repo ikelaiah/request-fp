@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fphttpclient, opensslsockets, fpjson, jsonparser,
-  Request, Request.Digest, Request.Proxy, URIParser;
+  Request, Request.Digest, Request.Proxy, Request.TLS, URIParser;
 
 type
 
@@ -127,6 +127,8 @@ type
     FCookies: TCookieJar;
     FBaseURL: string;
     FCABundle: string;
+    FClientCertificate: TClientCertificateFiles;
+    FClientOrigin: TURI;
     FUserAgent: string;
     FTimeout: Integer;
     FRetryCount: Integer;
@@ -137,7 +139,7 @@ type
     FProxy: TProxySettings;
     FTrustEnv: Boolean;
 
-    function AcquireClient(const URL: string): TFPHTTPClient;
+    function AcquireClient(const URI: TURI): TFPHTTPClient;
     procedure ReturnToPool(Client: TFPHTTPClient);
     procedure TrimPool(Limit: Integer);
     function GetFullURL(const URL: string): string;
@@ -279,6 +281,10 @@ type
     procedure SetTimeout(Timeout: Integer);
     { Trust a PEM CA file for this session. Empty restores system trust. }
     procedure SetCABundle(const FilePath: string);
+    { Authenticate to the HTTPS base origin or the first HTTPS destination.
+      Omit KeyFile for a combined PEM. An empty certificate clears it. }
+    procedure SetClientCertificate(const CertificateFile: string;
+      const KeyFile: string = '');
     { Retries for this session; same rules as THttp.SetRetry (default 2
       retries, 250 ms first delay). SetRetry(0, 0) disables. }
     procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
@@ -316,7 +322,7 @@ type
 implementation
 
 uses
-  DateUtils, Request.TLS, ssockets
+  DateUtils, ssockets
   {$IFDEF WINDOWS}, WinSock2{$ENDIF}
   {$IFDEF UNIX}, BaseUnix{$ENDIF};
 
@@ -637,6 +643,8 @@ begin
   Dest.FDigest.ForgetChallenge;
   Dest.FDigestOrigin := Source.FDigestOrigin;
   Dest.FCABundle := Source.FCABundle;
+  Dest.FClientCertificate := Source.FClientCertificate;
+  Dest.FClientOrigin := Source.FClientOrigin;
   Dest.FUserAgent := Source.FUserAgent;
   Dest.FTimeout := Source.FTimeout;
   Dest.FRetryCount := Source.FRetryCount;
@@ -684,12 +692,10 @@ begin
   TrimPool(MaxIdle);
 end;
 
-function THttpSession.AcquireClient(const URL: string): TFPHTTPClient;
+function THttpSession.AcquireClient(const URI: TURI): TFPHTTPClient;
 var
-  URI: TURI;
   I: Integer;
 begin
-  URI := ParseURI(URL, False);
   for I := High(FPool) downto 0 do
     if SameHTTPOrigin(TSessionHTTPClient(FPool[I]).FOrigin, URI) then
     begin
@@ -717,6 +723,7 @@ begin
   TrimPool(FPoolSize - 1);
   // Release request state and the borrowed jar before storing the socket.
   C.FInitialURL := '';
+  C.ClientCertificate := Default(TClientCertificateFiles);
   C.CookieJar := nil;
   C.Digest := nil;
   C.RequestDigest := Default(TDigestAuth);
@@ -1050,10 +1057,17 @@ var
   URI: TURI;
 begin
   FullURL := AppendQueryParams(GetFullURL(URL), Params);
+  URI := ParseURI(FullURL, False);
   Generation := FPoolGeneration;
-  Client := TSessionHTTPClient(AcquireClient(FullURL));
+  Client := TSessionHTTPClient(AcquireClient(URI));
   try
     Client.CABundle := FCABundle;
+    if (FClientCertificate.CertificateFile <> '') and SameText(URI.Protocol, 'https') then
+    begin
+      if FClientOrigin.Host = '' then FClientOrigin := OriginOf(URI);
+      if SameHTTPOrigin(FClientOrigin, URI) then
+        Client.ClientCertificate := FClientCertificate;
+    end;
     Client.FInitialURL := FullURL;
     Client.AllowRedirect := AllowRedirects;
     Client.MaxRedirects := FMaxRedirects;
@@ -1064,7 +1078,6 @@ begin
       Client.AddHeader('Content-Type', ContentType);
     if FDigest.Enabled then
     begin
-      URI := ParseURI(FullURL, False);
       if FDigestOrigin.Host = '' then FDigestOrigin := OriginOf(URI);
       if SameHTTPOrigin(FDigestOrigin, URI) then Client.Digest := @FDigest;
     end;
@@ -1596,6 +1609,8 @@ end;
 procedure THttpSession.SetBaseURL(const URL: string);
 begin
   FBaseURL := URL;
+  if (FClientCertificate.CertificateFile <> '') and (FClientOrigin.Host = '') and
+     (URL <> '') then FClientOrigin := OriginOf(ParseURI(URL, False));
   if FDigest.Enabled and (FDigestOrigin.Host = '') and (URL <> '') then
     FDigestOrigin := OriginOf(ParseURI(URL, False));
 end;
@@ -1603,6 +1618,15 @@ end;
 procedure THttpSession.SetUserAgent(const UserAgent: string);
 begin
   FUserAgent := UserAgent;
+end;
+
+procedure THttpSession.SetClientCertificate(const CertificateFile, KeyFile: string);
+begin
+  FClientCertificate := ClientCertificateFiles(CertificateFile, KeyFile);
+  Close;
+  FClientOrigin := Default(TURI);
+  if (CertificateFile <> '') and (FBaseURL <> '') then
+    FClientOrigin := OriginOf(ParseURI(FBaseURL, False));
 end;
 
 procedure THttpSession.SetCABundle(const FilePath: string);
@@ -1714,6 +1738,8 @@ begin
   ClearCookies;
   FBaseURL := '';
   FCABundle := '';
+  FClientCertificate := Default(TClientCertificateFiles);
+  FClientOrigin := Default(TURI);
   FUserAgent := DEFAULT_USER_AGENT;
   FTimeout := 30000;
   FRetryCount := DEFAULT_RETRY_COUNT;

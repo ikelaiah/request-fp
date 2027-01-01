@@ -1046,6 +1046,31 @@ Http.SetCABundle('');  // restore platform trust
 A non-empty path replaces the default roots. For a single internal service,
 use a [dedicated session](Request.Session.md#https-trust) instead.
 
+### Client certificates
+
+For [mutual TLS](SSL-HTTPS-GUIDE.md#mutual-tls), prefer a
+[session scoped to one service](Request.Session.md#client-certificates).
+`Http.SetClientCertificate` configures **all stateless HTTPS calls**.
+Configure it before starting worker threads. A redirect to another
+origin drops the identity for the rest of the redirect chain.
+
+```pascal
+Http.SetClientCertificate('client-chain.pem', 'client.key');
+try
+  Response := Http.Get(URL);
+  Response.RaiseForStatus;
+finally
+  Http.SetClientCertificate('');
+end;
+```
+
+Pass a single path for a combined PEM file. The private key must be
+unencrypted. The files load on connection. Missing or invalid files
+raise `ECertificateError`. `TryGet` returns `Success = False` with status
+zero. Server trust and hostname checks still apply.
+
+### OpenSSL setup
+
 Request-FP uses FPC's OpenSSL support. On Windows, it automatically works
 around FPC 3.2.2's DLL-name issue by selecting the standard OpenSSL 3 names
 first while retaining FPC's OpenSSL 1.1 fallback. The installed DLL
