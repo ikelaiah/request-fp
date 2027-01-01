@@ -55,15 +55,24 @@ type
   private
     FContent: string;
     FHeaders: string;
+    FEncoding, FText: string;
+    FUnsupportedCoding: Boolean;
     FJSON: TJSONData;
+    procedure ResetDecoding;
+    function GetEncoding: string;
+    procedure SetEncoding(const Value: string);
+    function GetText: string;
     function GetOK: Boolean;
     
     function GetJSON: TJSONData;
   public
     StatusCode: Integer;
     
-    { Body after HTTP gzip or deflate decoding. Headers remain as sent. }
-    property Text: string read FContent;
+    { Source charset for Text and JSON. Assign '' to detect it again.
+      Changing it invalidates any borrowed JSON value. }
+    property Encoding: string read GetEncoding write SetEncoding;
+    { Decoded UTF-8 text. Use Bytes for the original body after decompression. }
+    property Text: string read GetText;
     { Parsed on first access. Empty bodies return nil. Parse failures raise
       ERequestError. The response owns the value and all its children. }
     property JSON: TJSONData read GetJSON;
@@ -602,7 +611,7 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, Request.TLS, Request.Compression;
+  ssockets, DateUtils, base64, Request.TLS, Request.Compression, Request.Encoding;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -635,21 +644,17 @@ var
   GDarwinCryptoLib: string = '';
   {$ENDIF}
 
-function ReadStreamAsUTF8String(AStream: TStream): string;
+function ReadBodyBytes(AStream: TStream): string;
 var
-  Raw: RawByteString;
   Len: SizeInt;
 begin
   Len := AStream.Size;
-  SetLength(Raw, Len);
+  SetLength(Result, Len);
   if Len > 0 then
   begin
     AStream.Position := 0;
-    AStream.ReadBuffer(Pointer(Raw)^, Len);
+    AStream.ReadBuffer(Result[1], Len);
   end;
-  // Mark bytes as UTF-8 without conversion
-  SetCodePage(Raw, CP_UTF8, False);
-  Result := string(Raw);
 end;
   
 function EncodeURIComponent(const S: string): string;
@@ -916,6 +921,7 @@ begin
   // Called automatically when a TResponse is created
   Response.FContent := '';
   Response.FHeaders := '';
+  Response.FUnsupportedCoding := False;
   Response.FJSON := nil;  // Will be created on-demand in GetJSON
   Response.StatusCode := 0;
 end;
@@ -940,6 +946,9 @@ begin
     Dest.FJSON.Free;
   Dest.FContent := Source.FContent;
   Dest.FHeaders := Source.FHeaders;
+  Dest.FEncoding := Source.FEncoding;
+  Dest.FText := Source.FText;
+  Dest.FUnsupportedCoding := Source.FUnsupportedCoding;
   Dest.StatusCode := Source.StatusCode;
   Dest.FJSON := nil; // Prevent double-free
 end;
@@ -949,25 +958,62 @@ begin
   Result := IsSuccessStatus;
 end;
 
+procedure TResponse.ResetDecoding;
+begin
+  FEncoding := '';
+  FText := '';
+  FreeAndNil(FJSON);
+end;
+
 procedure TResponse.SetContent(const AContent: string; AJSON: TJSONData = nil);
 begin
-  if Assigned(FJSON) then
-    FreeAndNil(FJSON);
+  ResetDecoding;
+  FUnsupportedCoding := False;
   FContent := AContent;
-  if Assigned(AJSON) then
-    FJSON := AJSON
-  else
-    FJSON := nil;
+  FJSON := AJSON;
+end;
+
+function TResponse.GetEncoding: string;
+begin
+  if (FEncoding = '') and (FText = '') and not FUnsupportedCoding then
+    FEncoding := DetectEncoding(FContent, HeaderValue('Content-Type'), FText);
+  Result := FEncoding;
+end;
+
+procedure TResponse.SetEncoding(const Value: string);
+var
+  Name: string;
+begin
+  Name := NormalizeEncoding(Value);
+  if (Value <> '') and (Name = '') then
+    raise ERequestError.CreateFmt('Unsupported response encoding: %s', [Value]);
+  ResetDecoding;
+  FEncoding := Name;
+end;
+
+function TResponse.GetText: string;
+var
+  Name: string;
+begin
+  if (FText = '') and (FContent <> '') then
+  begin
+    Name := GetEncoding;
+    if FText = '' then FText := DecodeText(FContent, Name);
+  end;
+  Result := FText;
 end;
 
 function TResponse.GetJSON: TJSONData;
 var
   Parser: TJSONParser;
+  Body: string;
 begin
-  if not Assigned(FJSON) and (FContent <> '') then
+  if not Assigned(FJSON) then
   begin
+    Body := GetText;
+    if Body = '' then Exit(nil);
     try
-      Parser := TJSONParser.Create(FContent, [joUTF8]);
+      Parser := TJSONParser.Create(Body, [joUTF8]);
       try
         FJSON := Parser.Parse;
       finally
@@ -1079,6 +1125,7 @@ end;
 
 procedure TResponse.SetHeadersText(const AHeaders: string);
 begin
+  ResetDecoding;
   FHeaders := AHeaders;
 end;
 
@@ -1340,6 +1387,7 @@ type
     FTarget: TStream;
     FBuffered: TMemoryStream;
     FDecoder: TContentDecoder;
+    FUnsupportedCoding: Boolean;
     FWireBytes: Int64;
     FReceived: Int64;
     FTotal: Int64;
@@ -1392,7 +1440,8 @@ begin
   // Headers are available only once the HTTP client starts writing a body.
   if FWireBytes = 0 then
   begin
-    FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders, @WriteDecoded);
+    FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders,
+      @WriteDecoded, FUnsupportedCoding);
     if Assigned(FDecoder) then
       FTotal := -1
     else
@@ -1439,6 +1488,7 @@ end;
 procedure TResponseSink.Reset;
 begin
   FreeAndNil(FDecoder);
+  FUnsupportedCoding := False;
   FBuffered.Clear;
   FWireBytes := 0;
   FReceived := 0;
@@ -1540,7 +1590,8 @@ begin
     if Result.OK then
       CheckResponseLength(Client, Method, Sink.WireBytes);
     Sink.Finish;
-    Result.SetContent(ReadStreamAsUTF8String(Sink.Buffered));
+    Result.SetContent(ReadBodyBytes(Sink.Buffered));
+    Result.FUnsupportedCoding := Sink.FUnsupportedCoding;
   except
     on E: ERequestError do
       raise;

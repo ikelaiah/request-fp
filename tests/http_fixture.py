@@ -219,7 +219,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         """Send known bytes, including deliberately split or damaged encodings."""
         args = single_values(parse_qs(urlsplit(self.path).query))
         data = b'{"message":"hello"}'
-        if "binary" in args:
+        if "latin1" in args:
+            data = b'{"message":"caf\xe9"}'
+        elif "binary" in args:
             data = bytes(range(256)) * 1024
         elif "window" in args:
             data = bytes(range(256)) * 128
@@ -253,6 +255,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             body = body[:index] + bytes([body[index] ^ 1]) + body[len(body) + index + 1:]
 
         self.send_response(400 if "error" in args else 200)
+        if "latin1" in args:
+            self.send_header("Content-Type", "application/json; charset=iso-8859-1")
         if "archive" in args:
             self.send_header("Content-Type", "application/gzip")
         else:
@@ -284,6 +288,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             pass
         elif path in ("/gzip", "/deflate"):
             self.send_encoded(path)
+        elif path == "/latin1":
+            self.send_bytes(200, b"caf\xe9", 'text/plain; charset="ISO-8859-1"')
         elif path in ("/close", "/silent-close"):
             self.send_response(200)
             if path == "/close":

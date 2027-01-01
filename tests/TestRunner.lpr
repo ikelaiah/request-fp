@@ -10,6 +10,7 @@ uses
   , consoletestrunner
   , Request.Test
   , Request.Compression.Test
+  , Request.Encoding.Test
   , Request.TLS.Test
   , Request.Session.Test;
 
