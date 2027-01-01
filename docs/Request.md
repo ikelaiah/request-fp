@@ -292,6 +292,78 @@ A corrupt or incomplete compressed stream or a decoding limit raises
 `EContentDecodingError`. This failure is never retried. A `Try*` call instead
 returns `Success = False`, status zero and the message in `Error`.
 
+### Response text
+
+Read `R.Text` for UTF-8 text and `R.Encoding` for the source charset.
+`R.JSON` and `R.TryJSON` use the same text, including for HTTP error bodies.
+
+Try the [local server](getting-started.md#1-start-the-local-server) with
+this program. Save it as `response_text.pas` and compile it with
+`fpc -Fusrc response_text.pas`.
+
+```pascal
+program response_text;
+
+{$mode objfpc}{$H+}
+
+uses Request;
+
+var
+  R: TResponse;
+begin
+  R := Http.Get('http://127.0.0.1:18080/latin1');
+  R.RaiseForStatus;
+  WriteLn(R.Encoding, ' -> UTF-8');
+  WriteLn(R.Text);
+  WriteLn(Length(R.Bytes), ' body bytes, ', Length(R.Text), ' UTF-8 bytes');
+end.
+```
+
+```text
+iso-8859-1 -> UTF-8
+café
+4 body bytes, 5 UTF-8 bytes
+```
+
+The letter `é` takes one byte in Latin-1 and two in UTF-8. Use `Bytes`,
+`SaveToFile`, `SaveToStream` or a [streaming download](#downloads-and-streaming)
+to keep the original bytes after HTTP decompression.
+
+**Correcting a server's charset.** Set the encoding on the individual
+response. The headers and bytes stay intact, so no second request is needed.
+
+```pascal
+R.Encoding := 'windows-1252';
+WriteLn(R.Text);
+R.Encoding := '';  // return to automatic detection
+```
+
+Set the encoding **before** borrowing a JSON value. Assigning `Encoding`
+releases the previous JSON tree. An unsupported override raises
+`ERequestError` and leaves the response unchanged.
+
+**Automatic detection** uses the first matching rule below.
+
+| Signal | Interpretation |
+| --- | --- |
+| Unsupported HTTP content coding or unlabelled `application/octet-stream` | `Encoding` is empty and `Text` passes the bytes through |
+| Unicode byte-order mark | UTF-8, UTF-16 or UTF-32. The mark is removed from text |
+| Recognized `charset` in `Content-Type` | The declared charset, including quoted names |
+| `application/json` or a `+json` type | UTF-8, or UTF-16/32 when the opening bytes indicate it |
+| Valid UTF-8, including ASCII | UTF-8 |
+| Other `text/*` or missing media type | Windows-1252 |
+| Other binary data | Bytes pass through unchanged |
+
+An unknown charset in a response header is ignored. The Windows-1252
+fallback is a guess. If you know the source charset, you can override it.
+Invalid sequences in the selected encoding become `�` (U+FFFD).
+
+Supported names include UTF-8, UTF-16, UTF-32, US-ASCII, ISO-8859-1 through
+11 and 13 through 16, Windows-1250 through 1258, KOI8-R and KOI8-U.
+For UTF-16 and UTF-32 you can specify `LE` or `BE` explicitly. Without
+a byte-order mark or suffix, these two names select little-endian.
+Common aliases such as `utf8`, `latin1` and `cp1252` work too.
+
 ### Downloads and streaming
 
 `Download` and `GetToStream` write the body as it arrives, so large files
@@ -407,6 +479,7 @@ else
 
 ```pascal
 StatusCode: Integer
+Encoding: string
 Text: string
 JSON: TJSONData
 OK: Boolean
@@ -422,7 +495,8 @@ procedure SaveToStream(Stream: TStream);
 function Bytes: TBytes;
 ```
 
-- `Text` is the response body decoded as UTF-8.
+- [`Encoding` and `Text`](#response-text) expose the source charset and
+  the decoded UTF-8 string. Assign `Encoding := ''` to restore detection.
 - `JSON` lazily parses `Text`. An empty body returns `nil`; a non-empty invalid
   body raises `ERequestError` with a `JSON Parse Error` prefix.
 - `TryJSON` returns the same parsed object through `Value`. For an empty body
@@ -438,8 +512,8 @@ function Bytes: TBytes;
   [content decoding](#response-compression), without text conversion.
 
 The response owns the value returned by `JSON`. Do not free that value or a
-child obtained with `FindPath`. Both become invalid when the response is
-reassigned or leaves scope.
+child obtained with `FindPath`. Both become invalid when you assign
+`Encoding`, replace the response or let it leave scope.
 
 ```pascal
 // Add fpjson to uses and declare Data, Name: TJSONData.

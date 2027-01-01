@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `Response.Text`, `JSON` and `TryJSON` detect and decode character encodings
+  for stateless and session requests. Inspect or override `Response.Encoding`
+  when a server mislabels text. Byte and file APIs preserve the original
+  character encoding. Include `Request.Encoding.pas` if copying units manually.
+  See [response text](docs/Request.md#response-text).
 - Stateless calls and sessions negotiate and decode gzip and deflate by
   default. Downloads decode incrementally. Progress reports decoded bytes
   and an unknown total for compressed bodies. Buffered decoding is limited

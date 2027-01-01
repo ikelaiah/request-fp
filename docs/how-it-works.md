@@ -20,6 +20,9 @@ What happens between `Http.Get` and the `TResponse` you get back.
 5. **Return.** Any HTTP status becomes a `TResponse`. A transport failure
    raises `ETimeoutError`, `ENetworkError`, or `ERequestError`, or fills
    `TRequestResult` for `Try*` methods.
+6. **Read text or bytes.** `Text` and `JSON` share a
+   [UTF-8 view](Request.md#response-text) created on first use. `Bytes` and
+   downloads keep the body in its original character encoding.
 
 Records with management operators free everything automatically: there is
 no client object to free, and `Response.JSON` is owned by the response.

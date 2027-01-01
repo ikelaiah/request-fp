@@ -245,6 +245,13 @@ Session.SetHeader('Accept-Encoding', 'identity');  // ask for uncompressed data
 Response := Session.Get('/report', [KV('Accept-Encoding', 'gzip')]); // this call only
 ```
 
+## Response text
+
+Each response [detects its own charset](Request.md#response-text). For a
+mislabelled page, set `Response.Encoding := 'windows-1252'` before reading
+`Response.Text` or `Response.JSON`. The next request on the same connection
+detects its charset independently.
+
 ## Downloads
 
 `Download` and `GetToStream` stream the body to a file or stream, with session

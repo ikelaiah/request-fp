@@ -69,9 +69,14 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 [Gzip and deflate](Request.md#response-compression) decode automatically.
 To ask for no compression, use `Http.Get(URL, [KV('Accept-Encoding', 'identity')])`.
 
+[Text decoding](Request.md#response-text) is automatic too. If the server
+mislabels a page, set `Response.Encoding := 'windows-1252'` before reading
+text or JSON. Assign `''` to detect the charset again.
+
 ```pascal
 WriteLn(Response.StatusCode);
-WriteLn(Response.Text);
+WriteLn(Response.Encoding); // source charset
+WriteLn(Response.Text);     // UTF-8
 WriteLn(Response.HeaderValue('Content-Type'));
 
 if Response.OK then
