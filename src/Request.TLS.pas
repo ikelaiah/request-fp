@@ -11,13 +11,21 @@ type
   { Raised internally and mapped to ECertificateError by Request. }
   ETLSVerificationError = class(Exception);
 
+  TClientCertificateFiles = record
+    CertificateFile, KeyFile: string;
+  end;
+
   { Per-client configuration, also used for every redirect and retry. }
   TRequestHTTPClient = class(TFPHTTPClient)
+  private
+    FUseClientCertificate: Boolean;
+    procedure SetUseClientCertificate(Enabled: Boolean);
   protected
     procedure ConnectToServer(const AHost: string; APort: Integer;
       UseSSL: Boolean = False); override;
   public
     CABundle: string;
+    ClientCertificate: TClientCertificateFiles;
     Tunnel: TConnectTarget;
     UseEnvironmentProxy: Boolean;
     RequestDigest: TDigestAuth;
@@ -26,15 +34,21 @@ type
     procedure ApplyProxy(const Settings: TProxySettings);
     function RequestTarget(const URL: string): string;
     procedure PrepareDigestRetry(const URL: string); virtual;
+    property UseClientCertificate: Boolean read FUseClientCertificate
+      write SetUseClientCertificate;
   end;
 
   TVerifiedSocketHandler = class(TOpenSSLSocketHandler)
   private
+    FPeerHost, FPeerError: string;
+    FPeerChecked: Boolean;
+    procedure ConfigureClientCertificate;
     function ConnectThroughProxy(const Host: string): Boolean;
   protected
     function InitContext(NeedCertificate: Boolean): Boolean; override;
   public
     CABundle: string;
+    ClientCertificate: TClientCertificateFiles;
     Tunnel: TConnectTarget;
     function Connect: Boolean; override;
   end;
@@ -276,6 +290,62 @@ begin
   {$ENDIF}
 end;
 
+{ Never prompt for a private key password on a library user's terminal. }
+function RefusePassword(Buffer: PAnsiChar; Size, Writing: cint;
+  Data: Pointer): cint; cdecl;
+begin
+  Result := -1;
+end;
+
+{ OpenSSL calls this before sending the client certificate. The usual
+  post-handshake name and native trust checks would be too late here. }
+function CheckServerForClientAuth(Connection, Data: Pointer): cint; cdecl;
+var
+  Handler: TVerifiedSocketHandler;
+begin
+  Handler := TVerifiedSocketHandler(Data);
+  Result := 0;
+  try
+    // Connect reports OpenSSL chain errors using its normal diagnostics.
+    if Handler.VerifyPeerCert and (Handler.SSL.VerifyResult <> 0) then Exit;
+    VerifyPeer(Connection, Handler.FPeerHost, not Handler.VerifyPeerCert);
+    Handler.FPeerChecked := True;
+    Result := 1;
+  except
+    // Return through OpenSSL before reporting the Pascal exception.
+    on E: Exception do Handler.FPeerError := E.Message;
+  end;
+end;
+
+procedure TVerifiedSocketHandler.ConfigureClientCertificate;
+var
+  SetPasswordCallback: procedure(S, Callback: Pointer); cdecl;
+  SetCertificateCallback: procedure(S, Callback, Data: Pointer); cdecl;
+  LoadChain: function(S: Pointer; FileName: PAnsiChar): cint; cdecl;
+  LoadKey: function(S: Pointer; FileName: PAnsiChar; Kind: cint): cint; cdecl;
+  CheckKey: function(S: Pointer): cint; cdecl;
+begin
+  // FPC has already created SSL from SSL_CTX. Configure this connection
+  // directly so the whole PEM chain and non-RSA keys work as well.
+  Pointer(SetPasswordCallback) := RequireSymbol(SSLLibHandle, 'SSL_set_default_passwd_cb');
+  Pointer(SetCertificateCallback) := RequireSymbol(SSLLibHandle, 'SSL_set_cert_cb');
+  Pointer(LoadChain) := RequireSymbol(SSLLibHandle, 'SSL_use_certificate_chain_file');
+  Pointer(LoadKey) := RequireSymbol(SSLLibHandle, 'SSL_use_PrivateKey_file');
+  Pointer(CheckKey) := RequireSymbol(SSLLibHandle, 'SSL_check_private_key');
+  SetPasswordCallback(SSL.SSL, @RefusePassword);
+  SetCertificateCallback(SSL.SSL, @CheckServerForClientAuth, Self);
+  try
+    if LoadChain(SSL.SSL, PAnsiChar(ClientCertificate.CertificateFile)) <> 1 then
+      raise ETLSVerificationError.Create('cannot load the PEM client certificate chain');
+    if (LoadKey(SSL.SSL, PAnsiChar(ClientCertificate.KeyFile), SSL_FILETYPE_PEM) <> 1) or
+       (CheckKey(SSL.SSL) <> 1) then
+      raise ETLSVerificationError.Create(
+        'client certificate requires a matching unencrypted PEM private key');
+  finally
+    ErrClearError;
+  end;
+end;
+
 function TVerifiedSocketHandler.InitContext(NeedCertificate: Boolean): Boolean;
 var
   GetContext: function(S: Pointer): Pointer; cdecl;
@@ -283,8 +353,9 @@ var
   Context: Pointer;
 begin
   Result := inherited InitContext(NeedCertificate);
-  if not Result or not VerifyPeerCert then
-    Exit;
+  if not Result then Exit;
+  if ClientCertificate.CertificateFile <> '' then ConfigureClientCertificate;
+  if not VerifyPeerCert then Exit;
   Pointer(GetContext) := RequireSymbol(SSLLibHandle, 'SSL_get_SSL_CTX');
   Context := GetContext(SSL.SSL);
   if Context = nil then
@@ -301,6 +372,14 @@ begin
     if LoadDefaults(Context) <> 1 then
       raise ETLSVerificationError.Create('cannot load the system CA certificates');
   end;
+end;
+
+procedure TRequestHTTPClient.SetUseClientCertificate(Enabled: Boolean);
+begin
+  if Enabled = FUseClientCertificate then Exit;
+  // A pooled TLS connection keeps the identity used in its handshake.
+  if Connected then DisconnectFromServer;
+  FUseClientCertificate := Enabled;
 end;
 
 procedure TRequestHTTPClient.ConfigureProxy(const ExplicitProxy: TProxySettings;
@@ -376,6 +455,9 @@ begin
   if (Host = '') or (Host[1] = '.') or (Pos(#0, Host) > 0) or (Pos('*', Host) > 0) then
     raise ETLSVerificationError.Create('invalid HTTPS hostname');
   SendHostAsSNI := not IsIPAddress(Host);
+  FPeerHost := Host;
+  FPeerChecked := False;
+  FPeerError := '';
   // Choose exactly one trust engine. Native policies need the peer chain
   // before they can validate it against Keychain or Windows trust settings.
   {$IFDEF NATIVE_TRUST}
@@ -387,6 +469,8 @@ begin
     Result := ConnectThroughProxy(Host)
   else
     Result := inherited Connect;
+  if FPeerError <> '' then
+    raise ETLSVerificationError.Create(FPeerError);
   if VerifyPeerCert and Assigned(SSL) then
   begin
     Code := SSL.VerifyResult;
@@ -400,7 +484,7 @@ begin
     end;
   end;
   // FPC sends HTTP headers and body only after Connect returns successfully.
-  if Result then
+  if Result and not FPeerChecked then
     VerifyPeer(SSL.SSL, Host, not VerifyPeerCert);
 end;
 

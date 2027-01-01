@@ -16,8 +16,18 @@ from http_fixture import FixtureServer, RequestHandler
 
 
 class TLSHandler(RequestHandler):
+    def setup(self):
+        super().setup()
+        peer = self.connection.getpeercert()
+        self.client_name = ""
+        if peer:
+            self.server.received_client.set()
+            subject = dict(item for group in peer["subject"] for item in group)
+            self.client_name = subject["commonName"]
+
     def end_headers(self):
         self.send_header("X-Fixture-SNI", self.connection.sni or "")
+        self.send_header("X-Fixture-Client", self.client_name)
         super().end_headers()
 
     def parse_request(self):
@@ -95,7 +105,7 @@ def certificates(directory):
         if result.returncode:
             raise RuntimeError(result.stderr)
 
-    for name in ("root", "issuer", "server"):
+    for name in ("root", "issuer", "server", "device"):
         openssl("req", "-new", "-newkey", "rsa:2048", "-nodes",
                 "-subj", "/CN=" + ("localhost" if name == "server" else name),
                 "-keyout", name + ".key", "-out", name + ".csr")
@@ -106,6 +116,20 @@ def certificates(directory):
     openssl("x509", "-req", "-in", "issuer.csr", "-CA", "root.pem",
             "-CAkey", "root.key", "-set_serial", "2", "-days", "2",
             "-extfile", config.name, "-extensions", "ca", "-out", "issuer.pem")
+
+    # A separate key and a leaf that needs the intermediate CA for client auth.
+    (directory / "device.ext").write_text(
+        "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=clientAuth\n",
+        encoding="ascii",
+    )
+    openssl("x509", "-req", "-in", "device.csr", "-CA", "issuer.pem",
+            "-CAkey", "issuer.key", "-set_serial", "20", "-days", "2",
+            "-extfile", "device.ext", "-out", "device.pem")
+    chain = (directory / "device.pem").read_bytes() + (directory / "issuer.pem").read_bytes()
+    (directory / "chain.pem").write_bytes(chain)
+    (directory / "combined.pem").write_bytes(chain + (directory / "device.key").read_bytes())
+    openssl("pkey", "-in", "device.key", "-aes-256-cbc", "-passout",
+            "pass:fixture-only", "-out", "encrypted.key")
 
     for serial, (name, san, usage, days) in enumerate([
         ("dns", "DNS:localhost,DNS:origin.invalid", "serverAuth", "1"),
@@ -126,6 +150,9 @@ def certificates(directory):
         path = directory / (name + ".pem")
         path.write_bytes(path.read_bytes() + (directory / "issuer.pem").read_bytes())
         yield name, path
+        if name == "dns":
+            for site in ("mtls", "optional", "untrusted"):
+                yield site, path
 
 
 def start_server(stack, server):
@@ -139,18 +166,30 @@ def run(command):
     with tempfile.TemporaryDirectory(prefix="request-fp-tls-") as temp, ExitStack() as stack:
         directory = Path(temp)
         env = dict(os.environ, REQUEST_FP_TEST_CA=str(directory / "root.pem"))
+        env["REQUEST_FP_TEST_CLIENT_CERT"] = str(directory / "chain.pem")
+        env["REQUEST_FP_TEST_CLIENT_KEY"] = str(directory / "device.key")
+        env["REQUEST_FP_TEST_CLIENT_PEM"] = str(directory / "combined.pem")
         # Keep loopback tests independent of the developer's proxy settings.
         for name in list(env):
             if name.lower() in ("http_proxy", "https_proxy", "no_proxy", "request_method"):
                 del env[name]
         invalid_servers = []
+        untrusted_servers = []
         targets = {}
         for name, path in certificates(directory):
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.sni_callback = record_sni
             context.load_cert_chain(path, directory / "server.key")
+            if name in ("mtls", "optional", "wrong", "untrusted"):
+                context.load_verify_locations(cafile=str(directory / "root.pem"))
+                context.verify_mode = ssl.CERT_REQUIRED if name == "mtls" else ssl.CERT_OPTIONAL
+            if name == "optional":
+                context.maximum_version = ssl.TLSVersion.TLSv1_2
             server = stack.enter_context(FixtureServer(("127.0.0.1", 0), TLSHandler))
             server.received_http = threading.Event()
+            server.received_client = threading.Event()
+            if name in ("wrong", "untrusted"):
+                untrusted_servers.append(server)
             if name in ("wrong", "expired", "client"):
                 invalid_servers.append(server)
             server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -168,6 +207,8 @@ def run(command):
         status = subprocess.call(command, env=env)
         if any(server.received_http.is_set() for server in invalid_servers):
             raise RuntimeError("HTTP data reached a server with an invalid certificate")
+        if any(server.received_client.is_set() for server in untrusted_servers):
+            raise RuntimeError("An unverified server received the client certificate")
         return status
 
 

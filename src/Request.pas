@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, fphttpclient, opensslsockets, openssl,
   HTTPDefs, sockets, fpjson, jsonparser, jsonscanner,
-  httpprotocol, URIParser
+  httpprotocol, URIParser, Request.TLS
   {$IFDEF UNIX}, BaseUnix{$ENDIF}
   {$IFDEF WINDOWS}, Windows{$ENDIF};
 
@@ -34,7 +34,7 @@ type
   ENetworkError = class(ERequestError);
   { Connect timeout, or a read/write failure after the I/O timeout elapsed. }
   ETimeoutError = class(ENetworkError);
-  { Certificate, hostname or trust configuration failure. Never retried. }
+  { Server verification or local client identity failure. Never retried. }
   ECertificateError = class(ENetworkError);
   { Invalid proxy settings or a refused or malformed CONNECT response. }
   EProxyError = class(ERequestError);
@@ -603,6 +603,10 @@ type
       An empty path restores the platform default. }
     class procedure SetCABundle(const FilePath: string); static;
     class function GetCABundle: string; static;
+    { Client identity for stateless HTTPS requests. Omit KeyFile for a
+      combined PEM. Use SetClientCertificate('') to clear the identity. }
+    class procedure SetClientCertificate(const CertificateFile: string;
+      const KeyFile: string = ''); static;
 
     { Follow up to 16 redirects by default. False returns the original 3xx.
       With following enabled, exceeding MaxRedirects raises ETooManyRedirects. }
@@ -658,6 +662,8 @@ procedure ApplyRequestHeaders(Client: TFPHTTPClient;
   const Headers: array of TKeyValue; Replace: Boolean);
 { Check the user name before changing authentication settings. }
 procedure ValidateDigestUser(const UserName: string);
+{ Validate paths before replacing the configured client identity. }
+function ClientCertificateFiles(const CertificateFile, KeyFile: string): TClientCertificateFiles;
 
 { Runs one request on Client (any status is returned) and maps transport
   failures to ERequestError, ENetworkError, or ETimeoutError. Retries as
@@ -708,7 +714,7 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, Request.TLS, Request.Proxy, Request.Compression,
+  ssockets, DateUtils, base64, Request.Proxy, Request.Compression,
   Request.Encoding, Request.Digest;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
@@ -729,6 +735,7 @@ var
   SSLInitialized: Boolean = False;
   GDefaultTimeout: Integer = 30000;
   GDefaultCABundle: string = '';
+  GClientCertificate: TClientCertificateFiles;
   GAllowRedirects: Boolean = True;
   GMaxRedirects: Byte = DEFAULT_MAX_REDIRECTS;
   GRetryCount: Integer = DEFAULT_RETRY_COUNT;
@@ -1492,6 +1499,8 @@ begin
   if Sender is TRequestHTTPClient then
   begin
     Verified.CABundle := TRequestHTTPClient(Sender).CABundle;
+    if TRequestHTTPClient(Sender).UseClientCertificate then
+      Verified.ClientCertificate := TRequestHTTPClient(Sender).ClientCertificate;
     Verified.Tunnel := TRequestHTTPClient(Sender).Tunnel;
   end;
   Handler := Verified;
@@ -2104,10 +2113,17 @@ var
   Hop: TRedirect;
   N: Integer;
   Digest: PDigestAuth;
+  C: TRequestHTTPClient;
 begin
   History := nil;
   Digest := nil;
-  if Client is TRequestHTTPClient then Digest := TRequestHTTPClient(Client).Digest;
+  C := nil;
+  if Client is TRequestHTTPClient then
+  begin
+    C := TRequestHTTPClient(Client);
+    Digest := C.Digest;
+    C.UseClientCertificate := C.ClientCertificate.CertificateFile <> '';
+  end;
   repeat
     if Assigned(Digest) and (ParseURI(URL, False).Username <> '') then
       raise ERequestError.Create('Cannot combine HTTP Digest with URL credentials');
@@ -2128,8 +2144,13 @@ begin
     if Hop.NextURL = '' then Exit;
     SetLength(History, N + 1);
     History[N] := Hop;
-    if Assigned(Digest) and not SameHTTPOrigin(URL, Hop.NextURL) then
+    // Credentials stay disabled even if a later hop returns to the origin.
+    if Assigned(C) and (Assigned(Digest) or C.UseClientCertificate) and
+       not SameHTTPOrigin(URL, Hop.NextURL) then
+    begin
       Digest := nil;
+      C.UseClientCertificate := False;
+    end;
     PrepareRedirect(Client, Method);
     URL := Hop.NextURL;
   until False;
@@ -2316,6 +2337,7 @@ function NewClient(const DefaultContentType: string;
 begin
   Result := TRequestHTTPClient.Create(nil);
   TRequestHTTPClient(Result).CABundle := GDefaultCABundle;
+  TRequestHTTPClient(Result).ClientCertificate := GClientCertificate;
   Result.AllowRedirect := AllowRedirects;
   Result.MaxRedirects := GMaxRedirects;
   Result.OnRedirect := @GRequestGuard.HandleRedirect;
@@ -2629,6 +2651,22 @@ begin
 end;
 
 { THttp }
+
+function ClientCertificateFiles(const CertificateFile, KeyFile: string): TClientCertificateFiles;
+begin
+  if (CertificateFile = '') and (KeyFile <> '') then
+    raise ECertificateError.Create('A private key requires a client certificate');
+  if (Pos(#0, CertificateFile) > 0) or (Pos(#0, KeyFile) > 0) then
+    raise ECertificateError.Create('Invalid client certificate or private key path');
+  Result.CertificateFile := CertificateFile;
+  if KeyFile = '' then Result.KeyFile := CertificateFile
+  else Result.KeyFile := KeyFile;
+end;
+
+class procedure THttp.SetClientCertificate(const CertificateFile, KeyFile: string);
+begin
+  GClientCertificate := ClientCertificateFiles(CertificateFile, KeyFile);
+end;
 
 class procedure THttp.SetCABundle(const FilePath: string);
 begin
