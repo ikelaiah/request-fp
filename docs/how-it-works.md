@@ -8,11 +8,12 @@ What happens between `Http.Get` and the `TResponse` you get back.
 
 1. **Build.** Headers, query parameters, and the body are prepared. A
    `User-Agent` is added unless you set one.
-2. **Connect.** `https://` URLs load OpenSSL on first use. `http://` URLs go
-   through a proxy when one is set.
-3. **Follow redirects.** Cookies are re-matched for each new URL, and
-   `Authorization` is dropped if the redirect leaves the host.
-4. **Retry if it is safe.** See below.
+2. **Connect.** For HTTPS, [verify the certificate chain and server name](SSL-HTTPS-GUIDE.md#server-identity)
+   before sending any HTTP data. HTTP can use a configured proxy.
+3. **Follow redirects.** HTTPS cannot redirect to HTTP. Cookies are re-matched for each new URL, and
+   explicit `Authorization` and `Cookie` headers are stripped on a change of origin.
+4. **Check the body.** A short fixed-length 2xx response is a network
+   failure, even when the status is 200. Retry eligible calls as described below.
 5. **Return.** Any HTTP status becomes a `TResponse`. A transport failure
    raises `ETimeoutError`, `ENetworkError`, or `ERequestError`, or fills
    `TRequestResult` for `Try*` methods.
@@ -24,14 +25,16 @@ no client object to free, and `Response.JSON` is owned by the response.
 
 ![Retry timeline: 503, wait 250 ms, network error, wait 500 ms, then 200 OK](assets/retry-timeline.svg)
 
-- Only GET, HEAD, PUT, and DELETE are retried. These are safe to repeat;
-  POST and PATCH could create or change something twice.
+- GET, HEAD, PUT and DELETE are idempotent by HTTP convention. Disable
+  retries if your service gives a repeated call additional side effects.
+  POST and PATCH are never retried.
 - Retried: network errors, `429 Too Many Requests`, `503 Service
-  Unavailable`. Not retried: timeouts, other statuses.
+  Unavailable`. Not retried: timeouts, certificate failures, other statuses.
 - Waits double each time: 250 ms, then 500 ms by default.
 - `Retry-After` replaces the wait. If it is longer than the timeout, the
   response is returned straight away so your code can decide.
-- A download is not retried once bytes have been written.
+- Each retry starts at the initial URL with the original headers. A download
+  is not retried once bytes have reached the destination stream.
 
 Change it with `Http.SetRetry(Count, FirstDelayMS)`; `SetRetry(0, 0)` turns
 it off.
@@ -44,16 +47,18 @@ it off.
   answers with a redirect still logs you in.
 - Each cookie remembers its `Domain` and `Path` and is only sent where they
   match. `Secure` cookies go over HTTPS only. Expired cookies are removed.
-- When a redirect moves to another host, the session's own cookies and the
-  `Authorization` header stay behind.
+- A redirect to a different scheme, host or effective port drops explicit
+  `Authorization` and `Cookie` headers. Manual cookies stay scoped to the
+  original origin during redirects. Server cookies follow their own rules.
 
 ## Streaming downloads
 
-![Download flow: bytes stream into file.part, which becomes the file only after a complete 2xx response](assets/download-flow.svg)
+![Download flow: bytes stream into a temporary file, which replaces the destination only after a complete 2xx response](assets/download-flow.svg)
 
 - The body is written as it arrives, so a 4 GB file needs little memory.
-- Bytes go to `file.part`. Only a complete 2xx response renames it to the
-  real name, so an existing file is never half-overwritten.
+- Each transfer writes a unique `file.<id>.part` beside the destination.
+  After a complete 2xx response, a single rename replaces the destination.
+  A failed rename leaves the old file intact.
 - Error statuses leave the file alone and put the error body in
   `Response.Text`.
 - A body shorter than `Content-Length` raises `ENetworkError`; FPC alone
@@ -65,11 +70,17 @@ disk while sending.
 
 ## Errors
 
+![Read Success first, then OK to distinguish a failed request from a non-2xx response](assets/request-results.svg)
+
+The regular methods raise exceptions when a request fails. The `Try*`
+methods capture the message in `Error` and set `Success` to false.
+
 ```text
 Exception
 └── ERequestError        any Request-FP failure
     └── ENetworkError    connection, DNS, socket, TLS, server closed early
-        └── ETimeoutError connect timeout or I/O timeout
+        ├── ECertificateError  trust or identity check failed
+        └── ETimeoutError      connect timeout or I/O timeout
 ```
 
 Catch the most specific class first. HTTP error statuses are not exceptions

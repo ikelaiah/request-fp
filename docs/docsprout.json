@@ -2,7 +2,7 @@
   "schema_version": 1,
   "project": {
     "name": "Request-FP",
-    "description": "Easy, safe HTTP requests for Free Pascal",
+    "description": "HTTP requests, sessions and streaming for Free Pascal",
     "repository_url": "https://github.com/ikelaiah/request-fp"
   },
   "theme": {
@@ -25,9 +25,9 @@
   "homepage": {
     "capabilities": [
       {"title": "One line per request", "description": "Http.Get, PostJSON, Download: records clean themselves up, no Free needed."},
-      {"title": "Resilient by default", "description": "Safe retries with backoff, Retry-After, typed timeout and network errors."},
+      {"title": "Resilient by default", "description": "Retry idempotent calls with backoff and handle timeouts by type."},
       {"title": "Big files, small memory", "description": "Stream downloads and uploads straight to and from disk, with progress."},
-      {"title": "Sessions that behave", "description": "Cookies follow Domain and Path; credentials never leak across hosts."}
+      {"title": "Shared session settings", "description": "Set a base URL and default headers. The session tracks cookie scope and expiry."}
     ],
     "sections": {"release_context": false}
   }

@@ -1,7 +1,8 @@
 # Session API guide
 
 `Request.Session` provides a stateful HTTP client for calls that share a base
-URL, headers, cookies, or a connection.
+URL, headers or cookies. It reuses a client object. It does not enable
+connection pooling or guarantee reuse of a TCP connection.
 
 Use the stateless `Http` API for one-off calls. Use `THttpSession` for a login
 flow or a group of calls to the same service.
@@ -50,7 +51,9 @@ Session.SetBaseURL('https://api.example.com/v1/');
 Session.Get('/users');
 ```
 
-An absolute URL passed to a request method bypasses the base URL.
+An absolute URL bypasses the base URL. Session headers and manual cookies
+still apply to direct calls, so use a separate session for each service and
+keep untrusted URLs out of authenticated sessions.
 
 ## Headers
 
@@ -63,7 +66,9 @@ Session.SetHeader('Accept-Language', 'en-AU');
 Response := Session.Get('/profile');
 ```
 
-`Authorization` is not sent when a redirect goes to a different host.
+Redirects drop explicit `Authorization` and `Cookie` headers when the scheme,
+host or effective port changes. Other custom headers remain in the request.
+Avoid putting credentials in custom headers that could follow redirects.
 
 `ClearHeaders` removes custom headers and restores the default
 `Accept: application/json` header.
@@ -120,6 +125,12 @@ with `Get(URL, Headers)` or the general `Send`:
 ```pascal
 Response := Session.Get('/report', [KV('Accept', 'text/csv')]);
 Response := Session.GetWithParams('/search', [KV('q', 'pascal')]);
+Response := Session.Get('/search', [KV('Accept', 'application/json')],
+  [KV('q', 'free pascal')]);
+
+// The Try variants accept the same arguments and return TRequestResult.
+Attempt := Session.TryGetWithParams('/search', [KV('q', 'pascal')]);
+Attempt := Session.TryGet('/search', [KV('X-View', 'short')], [KV('page', '2')]);
 
 // Method, URL, Body, ContentType, Headers, Params
 Response := Session.Send('PATCH', '/users/42', '{"active":false}',
@@ -176,9 +187,9 @@ WriteLn(Session.GetCookie('session_id'));
 Session.ClearCookies;
 ```
 
-- `SetCookie` cookies are sent with every request, to any host or path, but
-  not when a redirect leaves the host. A server cookie with the same name
-  replaces it.
+- `SetCookie` applies to every direct request. During redirects these cookies
+  go only to URLs matching the original scheme, host and effective port.
+  A server cookie with the same name replaces the manual one.
 - `GetCookie` returns the first stored cookie with that name, from any host.
 
 ## Timeouts
@@ -196,6 +207,21 @@ that exceeds it raises `ETimeoutError`. The connect timeout is separate:
 Session.SetConnectTimeout(5000);  // default 3000
 ```
 
+## HTTPS trust
+
+New sessions use system trust even if you configured `Http.SetCABundle`.
+For a private CA, assign its PEM file to the session.
+
+```pascal
+Session.SetCABundle('company-roots.pem');
+Response := Session.Get('https://api.internal.example/health');
+Session.SetCABundle('');  // restore platform trust
+```
+
+The file replaces the default roots for this session and its redirects.
+Hostname checks remain mandatory. Copies inherit the path, and `Init`
+resets it. See [private certificate authorities](SSL-HTTPS-GUIDE.md#private-certificate-authorities).
+
 ## Proxy
 
 ```pascal
@@ -208,7 +234,8 @@ raise `ERequestError` while a proxy is set.
 
 ## Retries
 
-Sessions retry GET, HEAD, PUT, and DELETE on network errors, 429, and 503
+Sessions skip retries for certificate failures and timeouts. They retry
+GET, HEAD, PUT and DELETE on other network errors, 429 and 503
 (2 retries, 250 ms then 500 ms), like the
 [stateless API](Request.md#retries):
 
@@ -275,6 +302,7 @@ THttpSession = record
   // Requests
   function Get(const URL: string): TResponse;
   function Get(const URL: string; const Headers: array of TKeyValue): TResponse;
+  function Get(const URL: string; const Headers, Params: array of TKeyValue): TResponse;
   function GetWithParams(const URL: string; const Params: array of TKeyValue): TResponse;
   function Post(const URL: string; const Body: string = '';
     const ContentType: string = 'application/x-www-form-urlencoded'): TResponse;
@@ -298,7 +326,7 @@ THttpSession = record
   function Download(const URL, FilePath: string; OnProgress): TResponse;
   function GetToStream(const URL: string; Stream: TStream; OnProgress): TResponse;
 
-  // Exception-free: TryGet, TryPost, TryPostJSON, TryPostForm,
+  // Exception-free: TryGet, TryGetWithParams, TryPost, TryPostJSON, TryPostForm,
   // TryPostMultipart, TryPut, TryPatch, TryDelete, TryHead, TrySend,
   // TryDownload, TryGetToStream (same parameters, return TRequestResult)
 
@@ -308,6 +336,7 @@ THttpSession = record
   procedure SetBaseURL(const URL: string);
   procedure SetUserAgent(const UserAgent: string);
   procedure SetTimeout(Timeout: Integer);
+  procedure SetCABundle(const FilePath: string);
   procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
   procedure SetConnectTimeout(Timeout: Integer);
   procedure SetProxy(const Host: string; Port: Integer;

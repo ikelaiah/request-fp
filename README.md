@@ -14,30 +14,59 @@
 [![Docs](https://img.shields.io/badge/docs-online-4338CA.svg)](https://ikelaiah.github.io/request-fp/)
 [![Part of FP Toolkit](https://img.shields.io/badge/part%20of-FP%20Toolkit-1D3EC2.svg)](https://ikelaiah.github.io/fp-toolkit/)
 
-An easy, memory-safe HTTP client for Free Pascal. Request-FP wraps FPC's HTTP
-stack with a small API, automatic cleanup, and no application-level
-dependencies.
+Request-FP is a synchronous HTTP client for Free Pascal. Use `Http` for a
+single call or `THttpSession` to share a base URL, headers and cookies.
+Both return a `TResponse` record that cleans up automatically.
+
+[First request](docs/getting-started.md) · [Cheat sheet](docs/cheat-sheet.md) · [Sessions](docs/Request.Session.md) · [API reference](docs/Request.md)
 
 ## Start here
 
-Add `src` to your unit search path and make a request:
+Run `python tests/http_fixture.py` from the repository root. In another
+terminal, compile the program below with `fpc -Fusrc hello_http.pas`. The
+[walkthrough](docs/getting-started.md) also covers Lazarus and error handling.
 
 ```pascal
+program hello_http;
+
+{$mode objfpc}{$H+}
+
 uses Request;
 
 var
   Response: TResponse;
 begin
-  Response := Http.Get('https://api.example.com/users');
+  Response := Http.Get('http://127.0.0.1:18080/health');
   Response.RaiseForStatus;
-  WriteLn(Response.Text);
+  WriteLn('HTTP ', Response.StatusCode, '  ', Response.Text);
 end.
 ```
 
-There is no client to create or free. `TResponse` cleans itself up.
+```text
+HTTP 200  ok
+```
 
-Use the stateless `Http` API for one-off requests. Use `THttpSession` when
-requests need to share a base URL, headers, or cookies.
+**HTTPS verification is automatic.** Request-FP checks the server's
+certificate chain and hostname using the platform trust store. For internal
+services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-certificate-authorities).
+
+## Coming from Python Requests?
+
+| Task | Python Requests | Request-FP |
+| --- | --- | --- |
+| Search | `requests.get(url, params={'q': term})` | `Http.GetWithParams(URL, [KV('q', Term)])` |
+| Send JSON | `requests.post(url, json=data)` | `Http.PostJSON(URL, Data)` |
+| Inspect an answer | `r.status_code`, `r.text`, `r.json()` | `R.StatusCode`, `R.Text`, `R.JSON` |
+| Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
+| Verify HTTPS | Enabled by default | Enabled by default |
+| Keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
+| Stream to disk | `stream=True` and `iter_content()` | `Http.Download(URL, FilePath)` |
+
+Two defaults matter when porting code. [Python Requests](https://requests.readthedocs.io/en/latest/user/advanced/)
+uses seconds and leaves timeouts and connection retries opt-in. Request-FP
+uses milliseconds, with a 3 s connect timeout, 30 s I/O timeout and up to
+[two retries](docs/Request.md#retries) for GET, HEAD, PUT and DELETE.
+These timeouts apply to individual operations, not the whole retry sequence.
 
 ## Common requests
 
@@ -96,6 +125,7 @@ Or pass an existing `TJSONData` value directly:
 uses Request, fpjson;
 
 var
+  Response: TResponse;
   Body: TJSONObject;
 begin
   Body := TJSONObject.Create;
@@ -108,15 +138,17 @@ begin
 end;
 ```
 
-Request-FP reads JSON responses lazily:
+For optional JSON, declare `Data: TJSONData` from `fpjson`.
 
 ```pascal
-WriteLn(Response.JSON.FindPath('user.name').AsString);
+if Response.TryJSON(Data) then
+  WriteLn(Data.FormatJSON);
 ```
 
-`Response` owns the parsed value returned by `Response.JSON`. Do not free that
-value yourself. Invalid JSON raises `ERequestError` with a `JSON Parse Error`
-message.
+`TryJSON` returns false for empty or unparseable bodies. Use `Response.JSON`
+when a parse failure should raise `ERequestError`. Both access the same
+lazy value. The response owns it, so do not free it or keep it after
+reassigning the response.
 
 ### Multipart file upload
 
@@ -173,15 +205,16 @@ through 299.
 
 Catch a narrower class when you need to react differently:
 
-- `ETimeoutError`: connect or I/O timeout.
-- `ENetworkError`: other connection, DNS, socket, or TLS failures (parent of
-  `ETimeoutError`).
+- `ECertificateError` for an untrusted chain, name mismatch or invalid CA bundle.
+- `ETimeoutError` for a connect or I/O timeout.
+- `ENetworkError` for connection, DNS, socket or TLS failures. It is the
+  parent of both errors above.
 - `ERequestError`: base class for everything Request-FP raises.
 
 `Http.SetTimeout(Milliseconds)` sets the I/O timeout for stateless requests
 (default 30000; 0 waits forever).
 
-### No exceptions
+### Handle failures as values
 
 Every `Try*` method catches request exceptions:
 
@@ -198,9 +231,8 @@ else
 - `Result.Success` means the HTTP exchange completed, even if the server
   returned 404 or 500.
 - `Result.OK` means the exchange completed and the status is 2xx.
-- `TryGet`, `TryGetWithParams`, `TryPost`, `TryPostForm`, `TryPostJSON`,
-  `TryPut`, `TryPatch`, `TryDelete`, `TryHead`, and `TryPostMultipart` do not
-  raise request exceptions.
+
+![How TryGet distinguishes request failures, HTTP errors and 2xx responses](docs/assets/request-results.svg)
 
 ## Sessions
 
@@ -214,7 +246,7 @@ var
   Response: TResponse;
 begin
   Session.SetBaseURL('https://api.example.com');
-  Session.SetHeader('Authorization', 'Bearer ' + Token);
+  Session.SetBearerToken(Token);
 
   Response := Session.Get('/profile');
   if Response.OK then
@@ -240,8 +272,8 @@ complete API.
 
 ## Installation
 
-1. Copy `src/Request.pas` and, if needed, `src/Request.Session.pas` into your
-   project, or clone this repository.
+1. Clone this repository or copy `Request.pas` and `Request.TLS.pas` from
+   `src`. Add `Request.Session.pas` for session support.
 2. Add the `src` directory to the project's unit search path.
 3. Add `Request` to your `uses` clause.
 
@@ -251,7 +283,7 @@ Requirements:
 - Windows, Linux, or macOS
 - OpenSSL libraries for HTTPS
 
-On Linux, the OpenSSL 3 runtime (`libssl3`) is enough. On macOS, install
+On Linux, install the OpenSSL 3 runtime and `ca-certificates`. On macOS, install
 OpenSSL 3 with Homebrew (`brew install openssl@3`) or MacPorts. On Windows,
 the OpenSSL DLL architecture must match the executable architecture.
 Request-FP automatically handles FPC 3.2.2's OpenSSL 3 DLL-name issue
@@ -287,6 +319,7 @@ Response.StatusCode
 Response.Text
 Response.Bytes
 Response.JSON
+Response.TryJSON(Body)
 Response.OK
 Response.HeaderValue('Content-Type')
 Response.RaiseForStatus
@@ -353,8 +386,9 @@ Run an example after building:
 
 ## Testing
 
-The run scripts build the suite, start the local test server
-(`tests/http_fixture.py`, needs Python 3), and run every test:
+The scripts use Python 3 and the OpenSSL 3 command line to run local HTTP
+and HTTPS fixtures. The test CA is temporary and never enters the system
+trust store.
 
 ```bash
 ./run-tests.sh                # Linux, macOS, Git Bash

@@ -1,25 +1,108 @@
 # SSL/HTTPS configuration guide
 
-## How HTTPS is selected
+## Server identity
 
-Request-FP uses HTTPS whenever the request URL starts with `https://`. There
-is no global HTTPS switch: the URL scheme determines whether TLS is used.
+Use an `https://` URL. Request-FP checks the certificate chain and the
+server name before sending HTTP headers or a body. The same checks apply to
+sessions, uploads, downloads, retries and redirect destinations.
 
 ```pascal
-Response := Http.Get('https://api.example.com/data'); // Encrypted
-Response := Http.Get('http://api.example.com/data');  // Not encrypted
+Response := Http.Get('https://example.com/');
+Response.RaiseForStatus;
 ```
 
-For sessions, put HTTPS in the base URL:
+| Platform | Default trust source | What to install |
+| --- | --- | --- |
+| Windows | Windows certificate chain engine and SSL policy | OpenSSL DLLs matching your executable |
+| Linux | OpenSSL's default CA file and directory | OpenSSL runtime and `ca-certificates` |
+| macOS | Security framework using Keychain trust settings | Homebrew or MacPorts OpenSSL 3 |
+
+The certificate must chain to a trusted root, be valid for server
+authentication and identify the URL host in a **subject alternative name**
+(SAN). A DNS name needs a DNS SAN. A literal IP address needs an IP SAN.
+Request-FP ignores the legacy common name. If the certificate covers only
+`api.example.com`, use that name in the URL even when you know its IP address.
+
+Plain `http://` remains available for local tests and services that require
+it. Start with HTTPS for sensitive requests. An HTTP redirect to HTTPS
+cannot protect the initial request. Request-FP refuses a redirect from
+HTTPS back to HTTP.
+
+## Private certificate authorities
+
+If your organization already distributes its CA through the platform trust
+store, use the default settings. Otherwise, obtain a PEM file containing
+the trusted CA certificates from your administrator. Keep it in a location
+that only trusted administrators can modify.
+
+Prefer a dedicated session for a private service.
 
 ```pascal
+program private_api;
+
+{$mode objfpc}{$H+}
+
+uses Request, Request.Session;
+
 var
   Session: THttpSession;
+  Response: TResponse;
 begin
-  Session.SetBaseURL('https://api.example.com');
-  Response := Session.Get('/users');
+  Session.SetBaseURL('https://api.internal.example');
+  Session.SetCABundle('company-roots.pem');
+  Response := Session.Get('/health');
+  Response.RaiseForStatus;
+  WriteLn(Response.Text);
+end.
+```
+
+`SetCABundle` **replaces** the default trust source with the PEM file for
+that client. It keeps certificate and name checks enabled. The same bundle
+applies to every HTTPS redirect, so include the roots needed by each
+destination. A missing or unreadable file fails the HTTPS request. No
+certificates are installed on the computer.
+
+| Operation | Scope |
+| --- | --- |
+| `Session.SetCABundle(Path)` | This session and copies made afterwards |
+| `Session.SetCABundle('')` | Restore system trust for this session |
+| `Http.SetCABundle(Path)` | Future stateless calls only |
+| `Http.GetCABundle` | Configured stateless path, empty for system trust |
+| `Http.SetCABundle('')` | Restore system trust for stateless calls |
+
+For a long-running service, use an absolute path and configure global
+settings before starting worker threads. Sessions start with system trust,
+independent of `Http`. Calling `Session.Init` also restores system trust.
+
+## Handling a failed check
+
+`ECertificateError` inherits from `ENetworkError`. Catch it first to separate
+trust problems from a temporary outage. Request-FP never retries a failed
+certificate check.
+
+```pascal
+try
+  Response := Http.Get(URL);
+except
+  on E: ECertificateError do WriteLn('Check server identity: ', E.Message);
+  on E: ENetworkError do WriteLn('Connection failed: ', E.Message);
 end;
 ```
+
+With `Http.TryGet` or `Session.TryGet`, inspect `Attempt.Error` when
+`Attempt.Success` is false. A certificate failure has status zero because
+no HTTP response was accepted.
+
+| Symptom | What to check |
+| --- | --- |
+| Hostname or IP mismatch | Compare the URL host with the certificate SANs. Correct the URL or reissue the certificate. |
+| Untrusted chain or unknown issuer | Check that the server sends its intermediates and that the issuing root is trusted. Windows error `0x800B0109` indicates an untrusted root. |
+| Expired or not yet valid | Check the system clock and validity dates throughout the chain. |
+| Cannot load the PEM CA bundle | Check the path, read permissions and PEM format. |
+| Works locally but fails in a Linux container | Install CA certificates in the runtime image. Check `SSL_CERT_FILE` and `SSL_CERT_DIR` overrides. |
+
+`EnsureSSL` checks library loading. A successful HTTPS request also checks
+the identity of that particular server. See [how the trust checks work](TECHNICAL-DETAILS.md#https-verification).
 
 ## Windows setup
 
@@ -47,13 +130,13 @@ loading behavior and troubleshooting steps.
 Install the distribution's OpenSSL 3 runtime. For example:
 
 ```bash
-sudo apt-get install libssl3      # Debian/Ubuntu
-sudo dnf install openssl-libs     # Fedora/RHEL
+sudo apt-get install libssl3 ca-certificates       # Debian/Ubuntu
+sudo dnf install openssl-libs ca-certificates      # Fedora/RHEL
 ```
 
 FPC 3.2.2 only finds OpenSSL 3 through the unversioned `libssl.so` link that
 the `-dev` package installs. Since v1.5.0, Request-FP also adds `.3` to FPC's
-version search, so the runtime package is enough.
+version search, so the development package is optional.
 
 ## macOS setup
 

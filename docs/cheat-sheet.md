@@ -6,10 +6,11 @@ and [session guide](Request.Session.md).
 ## Setup
 
 ```pascal
-uses Request, fpjson; // fpjson is needed only when constructing JSON values
+uses Request, fpjson;
 
 var
   Response: TResponse;
+  Data, Name: TJSONData;
   Result: TRequestResult;
 ```
 
@@ -78,7 +79,12 @@ Response.SaveToFile('out.dat'); // exact bytes, binary-safe
 Bytes := Response.Bytes;        // TBytes copy of the body
 
 // Parsed JSON is owned by Response; do not free it.
-WriteLn(Response.JSON.FindPath('user.name').AsString);
+if Response.TryJSON(Data) then
+begin
+  Name := Data.FindPath('user.name');
+  if Assigned(Name) and (Name.JSONType = jtString) then
+    WriteLn(Name.AsString);
+end;
 ```
 
 ## Auth, headers, and proxy
@@ -135,6 +141,10 @@ TryGetWithParams
 TryPost
 TryPostForm
 TryPostJSON
+TryPutJSON
+TryPatchJSON
+TryDownload
+TryGetToStream
 TryPut
 TryPatch
 TryDelete
@@ -156,6 +166,9 @@ begin
   Session.SetCookie('session_id', 'abc123');
   Session.SetTimeout(10000);          // milliseconds
   Session.SetConnectTimeout(5000);
+  // Optional private CA instead of the system roots
+  Session.SetCABundle('company-roots.pem');
+  Session.SetCABundle('');  // restore system trust
   Session.SetProxy('proxy.local', 3128); // http:// only
 
   Response := Session.Get('/profile');
@@ -163,7 +176,8 @@ begin
   Response := Session.PostJSON('/profile', '{"displayName":"Ada"}');
   Response := Session.PostForm('/login', [KV('user', 'ada')]);
   Response := Session.PatchJSON('/profile', '{"theme":"dark"}');
-  Response := Session.Send('GET', '/search', '', '', [], [KV('q', 'fp')]);
+  Response := Session.Get('/search', [KV('X-View', 'short')], [KV('q', 'fp')]);
+  Result := Session.TryGetWithParams('/search', [KV('q', 'fp')]);
   Result := Session.TryGet('/health');
 
   Session.ClearCookies;
@@ -199,6 +213,7 @@ Session.SetRetry(0, 0);   // per session
 
 ```pascal
 except
+  on E: ECertificateError do ...  // certificate, hostname or CA file
   on E: ETimeoutError do ...  // connect or I/O timeout
   on E: ENetworkError do ...  // other transport failure
   on E: ERequestError do ...  // anything else from Request-FP

@@ -295,6 +295,7 @@ jobs:
         run: |
           set -euo pipefail
           brew install fpc openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
 
       - name: Verify compiler version
         shell: bash

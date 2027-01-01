@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- HTTPS verifies the certificate chain and DNS or IP identity by default
+  using Windows CryptoAPI, macOS Keychain trust or Linux OpenSSL CA paths.
+  HTTPS-to-HTTP redirects are refused. Certificate errors are never retried.
+- For private roots use `Session.SetCABundle` or `Http.SetCABundle` with
+  a trusted PEM file. Code copying units manually must include
+  `Request.TLS.pas`. See the [migration and setup guide](docs/SSL-HTTPS-GUIDE.md).
+
+### Added
+
+- Session GET and TryGet accept both headers and query parameters, matching
+  the stateless API. Added `Session.TryGetWithParams` and `Response.TryJSON`.
+- A local walkthrough with runnable examples, expected output and a diagram
+  for reading `TRequestResult`.
+
+### Fixed
+
+- Redirects remove explicit authorization and cookie headers on changes of
+  scheme, host or effective port. Manual session cookies stay scoped to the
+  initial origin throughout a redirect chain. Retries restore the original
+  headers so the redirect target’s cookies stay on that host.
+- Downloads use a unique sibling file and replace the destination without
+  deleting it first. Code monitoring a fixed `.part` path should use the
+  progress callback instead.
+- Buffered 2xx responses now detect incomplete fixed-length bodies like
+  streamed downloads. Query parameters precede URL fragments. Oversized
+  `Retry-After` delays return the server response without retrying.
+
+### Documentation
+
+- Documented trusted certificate stores and private CAs, and clarified the
+  difference between session state and connection pooling.
+
 ## [1.5.3] - 2026-12-28
 
 ### Documentation

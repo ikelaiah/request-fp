@@ -119,7 +119,12 @@ try {
     $env:HEAPTRC = "log=$heapLog"
   }
 
-  & $runner @RunnerArgs
+  if ($fixture) {
+    & $python -B (Join-Path $repoRoot 'tests\with_tls.py') $runner @RunnerArgs
+  }
+  else {
+    & $runner @RunnerArgs
+  }
   $status = $LASTEXITCODE
 
   if ($LeakCheck) {

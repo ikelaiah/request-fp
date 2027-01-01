@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="316" viewBox="0 0 840 316" role="img" aria-labelledby="title desc">
+  <title id="title">How to read a TryGet result</title>
+  <desc id="desc">Start with Success. If false, read Error. Otherwise check OK. If false, inspect the HTTP status and error body. If true, read the successful response.</desc>
+  <style>
+    text { font: 16px "Segoe UI", system-ui, sans-serif; fill: #172554 }
+    .code { font: bold 17px Consolas, "DejaVu Sans Mono", monospace }
+    .label { font-size: 14px; font-weight: 600; fill: #475569 }
+    .bg { fill: white; stroke: #cbd5e1 }
+    .decision { fill: #eef2ff; stroke: #6366f1 }
+    .failure { fill: #fff1f2; stroke: #e11d48 }
+    .status { fill: #fffbeb; stroke: #b45309 }
+    .success { fill: #ecfdf5; stroke: #059669 }
+    .line { fill: none; stroke: #64748b; stroke-width: 2 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f1f5f9 }
+      .label { fill: #cbd5e1 }
+      .bg { fill: #0f172a; stroke: #334155 }
+      .decision { fill: #1e1b4b; stroke: #a5b4fc }
+      .failure { fill: #3b0712; stroke: #fb7185 }
+      .status { fill: #451a03; stroke: #fbbf24 }
+      .success { fill: #052e24; stroke: #34d399 }
+      .line { stroke: #94a3b8 }
+    }
+  </style>
+  <rect x="1" y="1" width="838" height="314" rx="18" class="bg"/>
+  <g stroke-width="1.5">
+    <rect x="24" y="26" width="218" height="66" rx="12" class="decision"/>
+    <rect x="311" y="26" width="218" height="66" rx="12" class="decision"/>
+    <rect x="24" y="170" width="218" height="120" rx="12" class="failure"/>
+    <rect x="311" y="170" width="218" height="120" rx="12" class="status"/>
+    <rect x="598" y="170" width="218" height="120" rx="12" class="success"/>
+  </g>
+  <path class="line" d="M242 59h65m-8-6 8 6-8 6M529 59h166q12 0 12 12v95m-6-8 6 8 6-8M133 92v74m-6-8 6 8 6-8M420 92v74m-6-8 6 8 6-8"/>
+  <g text-anchor="middle">
+    <text x="133" y="52" class="code">Success</text>
+    <text x="133" y="76">Got a response?</text>
+    <text x="420" y="52" class="code">OK</text>
+    <text x="420" y="76">Status in 200–299?</text>
+    <g>
+      <text x="276" y="47" class="label">Yes</text>
+      <text x="618" y="47" class="label">Yes</text>
+      <text x="156" y="134" class="label">No</text>
+      <text x="443" y="134" class="label">No</text>
+    </g>
+    <text x="133" y="202" class="code">Request failed</text>
+    <text x="133" y="233">Read Error</text>
+    <text x="133" y="264" class="label">e.g. connection timeout</text>
+    <text x="420" y="202" class="code">Non-2xx</text>
+    <text x="420" y="233">Inspect StatusCode</text>
+    <text x="420" y="264" class="label">e.g. 404 Not Found</text>
+    <text x="707" y="202" class="code">Success (2xx)</text>
+    <text x="707" y="233">Use the response</text>
+    <text x="707" y="264" class="label">e.g. 200 OK</text>
+  </g>
+</svg>

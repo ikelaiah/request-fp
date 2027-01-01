@@ -349,6 +349,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         with FLAKY_LOCK:
             attempt = FLAKY_COUNTS.get(key, 0) + 1
             FLAKY_COUNTS[key] = attempt
+        if args.get("mode") == "redirect":
+            if attempt == 1:
+                self.send_redirect(args["to"])
+            else:
+                self.send_request_echo()
+            return True
         if attempt <= int(args.get("fail", "0")):
             time.sleep(min(float(args.get("delay", "0")), 10.0))
             if args.get("mode") == "drop":
