@@ -33,9 +33,11 @@ type
   ETimeoutError = class(ENetworkError);
   { Certificate, hostname or trust configuration failure. Never retried. }
   ECertificateError = class(ENetworkError);
+  { Invalid or incomplete compressed response. Never retried. }
+  EContentDecodingError = class(ERequestError);
 
-  { Streaming progress: bytes written so far and the expected total, which is
-    -1 when the server sends no Content-Length. Raise an exception to cancel. }
+  { Progress counts decoded bytes. Total is -1 for compressed responses
+    or when the server sends no Content-Length. Raise an exception to cancel. }
   TProgressProc = procedure(Received, Total: Int64);
   TProgressEvent = procedure(Received, Total: Int64) of object;
 
@@ -60,6 +62,7 @@ type
   public
     StatusCode: Integer;
     
+    { Body after HTTP gzip or deflate decoding. Headers remain as sent. }
     property Text: string read FContent;
     { Parsed on first access. Empty bodies return nil. Parse failures raise
       ERequestError. The response owns the value and all its children. }
@@ -599,7 +602,7 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, Request.TLS;
+  ssockets, DateUtils, base64, Request.TLS, Request.Compression;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -1093,8 +1096,7 @@ end;
 
 procedure TResponse.SaveToStream(Stream: TStream);
 begin
-  // FContent holds the body bytes exactly as received; write them unchanged
-  // so binary downloads are not re-encoded.
+  // FContent holds the decoded body bytes. Avoid character conversion.
   if Length(FContent) > 0 then
     Stream.WriteBuffer(Pointer(FContent)^, Length(FContent));
 end;
@@ -1329,20 +1331,21 @@ begin
 end;
 
 type
-  { Receives the response body from TFPHTTPClient. A 2xx body goes to Target
-    with progress reports; any other body is kept in ErrorBody. FPC does not
-    write redirect bodies, so only the final response reaches the sink. }
+  { A single response path for buffered requests and downloads. Position
+    tracks wire bytes for HTTP framing. Received counts only decoded bytes
+    delivered to the caller's stream, including for retry decisions. }
   TResponseSink = class(TStream)
   private
     FClient: TFPHTTPClient;
     FTarget: TStream;
-    FErrorBody: TMemoryStream;
-    FWritten: Int64;
+    FBuffered: TMemoryStream;
+    FDecoder: TContentDecoder;
+    FWireBytes: Int64;
     FReceived: Int64;
     FTotal: Int64;
-    FStarted: Boolean;
     FOnProgress: TProgressProc;
     FOnProgressEvent: TProgressEvent;
+    procedure WriteDecoded(const Buffer; Count: LongInt);
   public
     constructor Create(AClient: TFPHTTPClient; ATarget: TStream;
       AOnProgress: TProgressProc; AOnProgressEvent: TProgressEvent);
@@ -1350,9 +1353,10 @@ type
     function Read(var Buffer; Count: Longint): Longint; override;
     function Write(const Buffer; Count: Longint): Longint; override;
     function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
-    { Clears the error body before another attempt. }
     procedure Reset;
-    property ErrorBody: TMemoryStream read FErrorBody;
+    procedure Finish;
+    property Buffered: TMemoryStream read FBuffered;
+    property WireBytes: Int64 read FWireBytes;
     property Received: Int64 read FReceived;
   end;
 
@@ -1364,12 +1368,13 @@ begin
   FTarget := ATarget;
   FOnProgress := AOnProgress;
   FOnProgressEvent := AOnProgressEvent;
-  FErrorBody := TMemoryStream.Create;
+  FBuffered := TMemoryStream.Create;
 end;
 
 destructor TResponseSink.Destroy;
 begin
-  FErrorBody.Free;
+  FDecoder.Free;
+  FBuffered.Free;
   inherited Destroy;
 end;
 
@@ -1380,24 +1385,39 @@ begin
 end;
 
 function TResponseSink.Write(const Buffer; Count: Longint): Longint;
-var
-  Status: Integer;
 begin
   Result := Count;
   if Count <= 0 then
     Exit;
-  Inc(FWritten, Count);
-  Status := FClient.ResponseStatusCode;
-  if (Status < 200) or (Status > 299) then
+  // Headers are available only once the HTTP client starts writing a body.
+  if FWireBytes = 0 then
   begin
-    FErrorBody.WriteBuffer(Buffer, Count);
-    Exit;
+    FDecoder := TContentDecoder.ForHeaders(FClient.ResponseHeaders, @WriteDecoded);
+    if Assigned(FDecoder) then
+      FTotal := -1
+    else
+      FTotal := StrToInt64Def(
+        TFPHTTPClient.GetHeader(FClient.ResponseHeaders, 'Content-Length'), -1);
   end;
-  if not FStarted then
+  Inc(FWireBytes, Count);
+  if Assigned(FDecoder) then
+    FDecoder.Write(Buffer, Count)
+  else
+    WriteDecoded(Buffer, Count);
+end;
+
+procedure TResponseSink.WriteDecoded(const Buffer; Count: LongInt);
+const
+  MaxBufferedDecodedBytes = 64 * 1024 * 1024;
+begin
+  if (FTarget = nil) or (FClient.ResponseStatusCode < 200) or
+    (FClient.ResponseStatusCode > 299) then
   begin
-    FStarted := True;
-    FTotal := StrToInt64Def(
-      TFPHTTPClient.GetHeader(FClient.ResponseHeaders, 'Content-Length'), -1);
+    if Assigned(FDecoder) and (FBuffered.Size + Count > MaxBufferedDecodedBytes) then
+      raise EContentDecodingError.Create(
+        'Decoded response exceeds 64 MiB in memory. Use Download or GetToStream for large files.');
+    FBuffered.WriteBuffer(Buffer, Count);
+    Exit;
   end;
   FTarget.WriteBuffer(Buffer, Count);
   Inc(FReceived, Count);
@@ -1408,23 +1428,26 @@ begin
 end;
 
 function TResponseSink.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
-var
-  NewPos: Int64;
 begin
-  // Forward-only: allow position queries, refuse real moves.
-  if Origin = soBeginning then
-    NewPos := Offset
-  else
-    NewPos := FWritten + Offset;
-  if NewPos <> FWritten then
+  // The session pool queries Position to check the response boundary.
+  if ((Origin = soBeginning) and (Offset <> FWireBytes)) or
+    ((Origin <> soBeginning) and (Offset <> 0)) then
     raise EStreamError.Create('TResponseSink cannot seek');
-  Result := FWritten;
+  Result := FWireBytes;
 end;
 
 procedure TResponseSink.Reset;
 begin
-  FErrorBody.Clear;
-  FWritten := FReceived;
+  FreeAndNil(FDecoder);
+  FBuffered.Clear;
+  FWireBytes := 0;
+  FReceived := 0;
+end;
+
+procedure TResponseSink.Finish;
+begin
+  if Assigned(FDecoder) then
+    FDecoder.Finish;
 end;
 
 { TDownloadFile }
@@ -1487,67 +1510,46 @@ begin
       [Received, Expected]);
 end;
 
-{ Runs the request, writing the body to Sink when given or to memory. }
 function RunRequest(Client: TFPHTTPClient; const Method, URL: string;
   Body: TStream; Sink: TResponseSink): TResponse;
 var
-  ResponseStream: TMemoryStream;
   PreviousHandler: TGetSocketHandlerEvent;
   StartTick: QWord;
 begin
-  ResponseStream := nil;
+  StartTick := GetTickCount64;
   try
-    StartTick := GetTickCount64;
+    if Assigned(Body) then
+      Body.Position := 0;
+    Sink.Reset;
+    PreviousHandler := Client.OnGetSocketHandler;
+    Client.OnGetSocketHandler := @GRequestGuard.GetSocketHandler;
+    Client.RequestBody := Body;
     try
-      if Assigned(Body) then
-        Body.Position := 0;
-      if Assigned(Sink) then
-        Sink.Reset;
-      PreviousHandler := Client.OnGetSocketHandler;
-      Client.OnGetSocketHandler := @GRequestGuard.GetSocketHandler;
-      Client.RequestBody := Body;
-      try
-        // Accept any status; callers inspect StatusCode, OK, or RaiseForStatus.
-        if Assigned(Sink) then
-          Client.HTTPMethod(Method, URL, Sink, [])
-        else
-        begin
-          ResponseStream := TMemoryStream.Create;
-          Client.HTTPMethod(Method, URL, ResponseStream, []);
-        end;
-      finally
-        Client.RequestBody := nil;
-        Client.OnGetSocketHandler := PreviousHandler;
-      end;
-      // FPC returns status 0 when the server closes without a response.
-      if Client.ResponseStatusCode <= 0 then
-        raise ENetworkError.Create(
-          'Network Error: connection closed without a response');
-      Result.StatusCode := Client.ResponseStatusCode;
-      Result.FHeaders := Client.ResponseHeaders.Text;
-      if Assigned(Sink) then
-      begin
-        if Result.OK then
-          CheckResponseLength(Client, Method, Sink.Received);
-        Result.SetContent(ReadStreamAsUTF8String(Sink.ErrorBody));
-      end
-      else
-      begin
-        if Result.OK then
-          CheckResponseLength(Client, Method, ResponseStream.Size);
-        Result.SetContent(ReadStreamAsUTF8String(ResponseStream));
-      end;
-    except
-      on E: ERequestError do
-        raise;
-      on E: ETLSVerificationError do
-        raise ECertificateError.Create('TLS certificate verification failed: ' + E.Message);
-      on E: Exception do
-        raise CreateRequestError(E, GetTickCount64 - StartTick,
-          Client.IOTimeout);
+      // Accept any status. The sink also decodes HTTP error bodies.
+      Client.HTTPMethod(Method, URL, Sink, []);
+    finally
+      Client.RequestBody := nil;
+      Client.OnGetSocketHandler := PreviousHandler;
     end;
-  finally
-    ResponseStream.Free;
+    // FPC returns status 0 when the server closes without a response.
+    if Client.ResponseStatusCode <= 0 then
+      raise ENetworkError.Create(
+        'Network Error: connection closed without a response');
+    Result.StatusCode := Client.ResponseStatusCode;
+    Result.FHeaders := Client.ResponseHeaders.Text;
+    if Result.OK then
+      CheckResponseLength(Client, Method, Sink.WireBytes);
+    Sink.Finish;
+    Result.SetContent(ReadStreamAsUTF8String(Sink.Buffered));
+  except
+    on E: ERequestError do
+      raise;
+    on E: EDecodeError do
+      raise EContentDecodingError.Create('Cannot decode response: ' + E.Message);
+    on E: ETLSVerificationError do
+      raise ECertificateError.Create('TLS certificate verification failed: ' + E.Message);
+    on E: Exception do
+      raise CreateRequestError(E, GetTickCount64 - StartTick, Client.IOTimeout);
   end;
 end;
 
@@ -1596,6 +1598,8 @@ var
   Retry: Boolean;
   InitialHeaders: string;
 begin
+  if Client.IndexOfHeader('Accept-Encoding') < 0 then
+    Client.AddHeader('Accept-Encoding', 'gzip, deflate');
   if not IsRetryableMethod(Method) then
     MaxRetries := 0;
   if MaxRetries > 0 then
@@ -1624,7 +1628,7 @@ begin
       on E: ENetworkError do
       begin
         if (Attempt >= MaxRetries) or (E is ETimeoutError) or (E is ECertificateError) or
-           (Assigned(Sink) and (Sink.Received > 0)) then
+           (Sink.Received > 0) then
           raise;
         Retry := True;
       end;
@@ -1643,9 +1647,16 @@ end;
 
 function ExecuteRequest(Client: TFPHTTPClient; const Method, URL: string;
   Body: TStream; MaxRetries: Integer; RetryDelayMS: Integer): TResponse;
+var
+  Sink: TResponseSink;
 begin
-  Result := RunWithRetries(Client, Method, URL, Body, nil, MaxRetries,
-    RetryDelayMS);
+  Sink := TResponseSink.Create(Client, nil, nil, nil);
+  try
+    Result := RunWithRetries(Client, Method, URL, Body, Sink, MaxRetries,
+      RetryDelayMS);
+  finally
+    Sink.Free;
+  end;
 end;
 
 function ExecuteRequest(Client: TFPHTTPClient; const Method, URL: string;

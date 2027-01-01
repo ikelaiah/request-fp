@@ -2,12 +2,14 @@
 """Small httpbin-compatible fixture for Request-FP's integration tests."""
 
 import argparse
+import gzip
 import hashlib
 import itertools
 import json
 import sys
 import threading
 import time
+import zlib
 from email import policy
 from email.parser import BytesParser
 from http.cookies import SimpleCookie
@@ -213,12 +215,75 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_json({"status": status}, status)
         return True
 
+    def send_encoded(self, path):
+        """Send known bytes, including deliberately split or damaged encodings."""
+        args = single_values(parse_qs(urlsplit(self.path).query))
+        data = b'{"message":"hello"}'
+        if "binary" in args:
+            data = bytes(range(256)) * 1024
+        elif "window" in args:
+            data = bytes(range(256)) * 128
+        elif "empty" in args:
+            data = b""
+        encoding = path[1:]
+        if encoding == "deflate":
+            body = zlib.compress(data, level=9)
+            if "raw" in args:
+                body = body[2:-4]
+        else:
+            body = gzip.compress(data)
+            if "members" in args:
+                body = gzip.compress(data[:5]) + gzip.compress(data[5:])
+            if "options" in args:
+                # Extra field, filename, comment and header CRC (RFC 1952).
+                header = body[:3] + b"\x1e" + body[4:10] + b"\x02\x00xytest\0note\0"
+                body = header + (zlib.crc32(header) & 0xffff).to_bytes(2, "little") + body[10:]
+            if "stacked" in args:
+                body = zlib.compress(body)
+                encoding = "GZip, deflate"
+        if "oversize" in args:
+            # Repeated gzip members keep the fixture's own memory bounded.
+            body = gzip.compress(bytes(1024 * 1024)) * 65
+        if "bad" in args:
+            body = b"invalid"
+        if "truncated" in args:
+            body = body[:-2]
+        if "corrupt" in args:
+            index = -8 if encoding == "gzip" else -1
+            body = body[:index] + bytes([body[index] ^ 1]) + body[len(body) + index + 1:]
+
+        self.send_response(400 if "error" in args else 200)
+        if "archive" in args:
+            self.send_header("Content-Type", "application/gzip")
+        else:
+            labels = {"unknown": "unknown", "X-GZip": "X-GZip",
+                      "deep": ", ".join(["gzip"] * 6)}
+            self.send_header("Content-Encoding", labels.get(args.get("label"), encoding))
+        if "chunked" in args:
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            # The window case ends the first chunk just before the checksum.
+            if "window" in args:
+                trailer = 8 if encoding == "gzip" else 4
+                chunks = (body[:-trailer], body[-trailer:])
+            else:
+                chunks = (bytes([byte]) for byte in body)
+            for chunk in chunks:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+            self.wfile.write(b"0\r\n\r\n")
+        else:
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
     def do_GET(self):
         path = urlsplit(self.path).path
 
         if (self.send_status(path) or self.send_cookie_routes(path)
                 or self.send_flaky(path)):
             pass
+        elif path in ("/gzip", "/deflate"):
+            self.send_encoded(path)
         elif path in ("/close", "/silent-close"):
             self.send_response(200)
             if path == "/close":
@@ -430,6 +495,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", "42")
+        if path == "/gzip":
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("X-Fixture-Head", "yes")
         self.end_headers()
 
