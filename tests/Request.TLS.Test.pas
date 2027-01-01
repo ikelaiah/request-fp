@@ -25,6 +25,7 @@ type
     procedure SessionTrustIsIndependent;
     procedure RedirectsVerifyEachServer;
     procedure StreamingFailureKeepsDestination;
+    procedure SessionReusesVerifiedConnection;
   end;
 
 implementation
@@ -167,6 +168,23 @@ begin
   finally
     Target.Free;
   end;
+end;
+
+procedure TTLSVerificationTests.SessionReusesVerifiedConnection;
+var
+  Session: THttpSession;
+  ID: string;
+begin
+  Session.SetBaseURL(URL('DNS'));
+  Session.SetCABundle(FRoot);
+  ID := Session.Get('/health').HeaderValue('X-Fixture-Connection');
+  AssertTrue(ID <> '');
+  AssertEquals(ID, Session.Get('/get').HeaderValue('X-Fixture-Connection'));
+  AssertFalse('A different port requires its own handshake',
+    Session.TryGet(URL('WRONG') + '/get').Success);
+  AssertEquals(ID, Session.Get('/health').HeaderValue('X-Fixture-Connection'));
+  Session.SetCABundle('');
+  AssertFalse('Changing trust invalidates live connections', Session.TryGet('/health').Success);
 end;
 
 initialization

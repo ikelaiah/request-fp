@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import itertools
 import json
 import sys
 import threading
@@ -18,12 +19,22 @@ def single_values(values):
     return {key: items[-1] for key, items in values.items()}
 
 
+CONNECTION_IDS = itertools.count(1)
 FLAKY_COUNTS = {}
 FLAKY_LOCK = threading.Lock()
 
 
 class RequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def setup(self):
+        super().setup()
+        # One handler instance serves every request on this accepted socket.
+        self.connection_id = f"{self.server.server_port}-{next(CONNECTION_IDS)}"
+
+    def end_headers(self):
+        self.send_header("X-Fixture-Connection", self.connection_id)
+        super().end_headers()
 
     def log_message(self, _format, *_args):
         return
@@ -208,6 +219,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         if (self.send_status(path) or self.send_cookie_routes(path)
                 or self.send_flaky(path)):
             pass
+        elif path in ("/close", "/silent-close"):
+            self.send_response(200)
+            if path == "/close":
+                self.send_header("Connection", "keep-alive, Close")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.close_connection = True
         elif path.startswith("/delay/"):
             try:
                 seconds = min(float(path.rsplit("/", 1)[1]), 10.0)

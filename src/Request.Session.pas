@@ -93,7 +93,7 @@ type
 
   { THttpSession }
   {
-    @description HTTP session with a reusable client, shared headers, and cookies.
+    @description HTTP session with pooled connections, shared headers, and cookies.
 
     @usage Use for multiple requests that share a base URL, headers, or cookies.
            Every method returns the response for any HTTP status and raises
@@ -111,11 +111,16 @@ type
       WriteLn('Status: ', Response.StatusCode);
 
     @note Advanced record: uses Initialize, Finalize, and Copy for safe resource management.
+          Copies start with independent pools. Use one session per thread.
           No manual cleanup needed; memory is managed automatically.
   }
   THttpSession = record
   private
-    FClient: TFPHTTPClient;
+    // Idle clients only, least recently used first. A request owns its
+    // client exclusively until the response has been fully consumed.
+    FPool: array of TFPHTTPClient;
+    FPoolSize: Integer;
+    FPoolGeneration: QWord;
     FHeaders: TSimpleMap;
     FCookies: TCookieJar;
     FBaseURL: string;
@@ -130,7 +135,9 @@ type
     FProxyUser: string;
     FProxyPassword: string;
 
-    function GetClient: TFPHTTPClient;
+    function AcquireClient(const URL: string): TFPHTTPClient;
+    procedure ReturnToPool(Client: TFPHTTPClient);
+    procedure TrimPool(Limit: Integer);
     function GetFullURL(const URL: string): string;
     procedure SetupRequest(Client: TFPHTTPClient; const FullURL: string);
     { Target nil keeps the body in memory; otherwise a 2xx body is streamed
@@ -243,6 +250,11 @@ type
     procedure SetBaseURL(const URL: string);
     { Sets the User-Agent header }
     procedure SetUserAgent(const UserAgent: string);
+    { Close idle sockets and keep session settings and cookies. }
+    procedure Close;
+    { Maximum idle origins (default 10). Zero disables connection reuse.
+      Negative sizes raise ERequestError. }
+    procedure SetPoolSize(MaxIdle: Integer);
     { Sets the timeout in milliseconds }
     procedure SetTimeout(Timeout: Integer);
     { Trust a PEM CA file for this session. Empty restores system trust. }
@@ -273,7 +285,12 @@ type
 implementation
 
 uses
-  DateUtils, URIParser, Request.TLS;
+  DateUtils, URIParser, Request.TLS, ssockets
+  {$IFDEF WINDOWS}, WinSock2{$ENDIF}
+  {$IFDEF UNIX}, BaseUnix{$ENDIF};
+
+const
+  DEFAULT_POOL_SIZE = 10;
 
 type
   PCookieJar = ^TCookieJar;
@@ -283,9 +300,17 @@ type
   TSessionHTTPClient = class(TRequestHTTPClient)
   private
     FInitialURL: string;
+    FOrigin: TURI;
+    FHandler: TSocketHandler; // borrowed while Connected
+    function SocketIdle: Boolean;
+    function ResponseComplete(HeadersOnly: Boolean; Written: Int64): Boolean;
     procedure HandleRedirect(Sender: TObject; const ASrc: string;
       var ADest: string);
   protected
+    function GetSocketHandler(const UseSSL: Boolean): TSocketHandler; override;
+    procedure DoKeepConnectionRequest(const AURI: TURI; const AMethod: string;
+      AStream: TStream; const AAllowedResponseCodes: array of Integer;
+      AHeadersOnly, AIsHttps: Boolean); override;
     function AllowHeader(var AHeader: string): Boolean; override;
   public
     CookieJar: PCookieJar;
@@ -296,6 +321,99 @@ type
 
 procedure ApplySetCookieHeaders(var Cookies: TCookieJar; Headers: TStrings;
   const URL: string); forward;
+
+function TSessionHTTPClient.GetSocketHandler(const UseSSL: Boolean): TSocketHandler;
+begin
+  Result := inherited GetSocketHandler(UseSSL);
+  FHandler := Result;
+end;
+
+{ A readable idle socket has a pending close, an error or unexpected data.
+  Check without consuming bytes, including on TLS connections. }
+function TSessionHTTPClient.SocketIdle: Boolean;
+{$IFDEF WINDOWS}
+var
+  Readers: TFDSet;
+  Timeout: TTimeVal;
+begin
+  FD_ZERO(Readers);
+  FD_SET(FHandler.Socket.Handle, Readers);
+  Timeout := Default(TTimeVal);
+  Result := WinSock2.Select(0, @Readers, nil, nil, @Timeout) = 0;
+{$ELSE}
+var
+  Descriptor: TPollFD;
+begin
+  Descriptor := Default(TPollFD);
+  Descriptor.fd := FHandler.Socket.Handle;
+  Descriptor.events := POLLIN;
+  Result := fpPoll(@Descriptor, 1, 0) = 0;
+{$ENDIF}
+end;
+
+function RequestsClose(Headers: TStrings): Boolean;
+var
+  I: Integer;
+  Token: string;
+begin
+  for I := 0 to Headers.Count - 1 do
+    if SameText(Trim(Headers.Names[I]), 'Connection') then
+      for Token in Headers.ValueFromIndex[I].Split([',']) do
+        if SameText(Trim(Token), 'close') then
+          Exit(True);
+  Result := False;
+end;
+
+function TSessionHTTPClient.ResponseComplete(HeadersOnly: Boolean;
+  Written: Int64): Boolean;
+var
+  Expected: Int64;
+begin
+  if Terminated or (ServerHTTPVersion <> '1.1') or (ResponseStatusCode < 200)
+    or RequestsClose(ResponseHeaders) then
+    Exit(False);
+  if HeadersOnly or (ResponseStatusCode = 204) or (ResponseStatusCode = 304) then
+    Exit(True);
+  // FPC can leave redirect bodies and chunk trailers unread. Only retain
+  // a connection when the message boundary is known and fully consumed.
+  if ResponseHeaders.IndexOfName('Transfer-Encoding') >= 0 then
+    Exit(False);
+  Expected := StrToInt64Def(GetHeader(ResponseHeaders, 'Content-Length'), -1);
+  Result := (Expected >= 0) and (Expected = Written);
+end;
+
+procedure TSessionHTTPClient.DoKeepConnectionRequest(const AURI: TURI;
+  const AMethod: string; AStream: TStream; const AAllowedResponseCodes: array of Integer;
+  AHeadersOnly, AIsHttps: Boolean);
+var
+  Start: Int64;
+  Reusable: Boolean;
+begin
+  // FPC's keep-alive loop can replay even POST on an empty response.
+  // Make one exchange per hop. RunWithRetries owns the retry decision.
+  if Connected and (not SameHTTPOrigin(FOrigin, AURI) or not SocketIdle) then
+    DisconnectFromServer;
+  if not Connected then
+  begin
+    if ProxyActive then
+      ConnectToServer(Proxy.Host, Proxy.Port, AIsHttps)
+    else
+      ConnectToServer(AURI.Host, AURI.Port, AIsHttps);
+    FOrigin.Protocol := AURI.Protocol;
+    FOrigin.Host := AURI.Host;
+    FOrigin.Port := AURI.Port;
+  end;
+  Reusable := False;
+  try
+    Start := AStream.Position;
+    SendRequest(AMethod, AURI);
+    if not Terminated and ReadResponse(AStream, AAllowedResponseCodes, AHeadersOnly) then
+      Reusable := ResponseComplete(AHeadersOnly, AStream.Position - Start);
+  finally
+    if not Reusable then
+      DisconnectFromServer;
+  end;
+end;
 
 procedure TSessionHTTPClient.HTTPMethod(const AMethod, AURL: string;
   Stream: TStream; const AllowedResponseCodes: array of Integer);
@@ -457,28 +575,13 @@ end;
 
 class operator THttpSession.Initialize(var Session: THttpSession);
 begin
-  Session.FClient := nil;
-  Session.FBaseURL := '';
-  Session.FUserAgent := DEFAULT_USER_AGENT;
-  Session.FTimeout := 30000; // 30 seconds default timeout
-  Session.FRetryCount := DEFAULT_RETRY_COUNT;
-  Session.FRetryDelay := DEFAULT_RETRY_DELAY_MS;
-  Session.FConnectTimeout := 3000;
-  Session.FProxyHost := '';
-  Session.FProxyPort := 0;
-  Session.FProxyUser := '';
-  Session.FProxyPassword := '';
-
-  // Set default headers - TSimpleMap doesn't need explicit initialization
-  Session.FHeaders.SetItem('Accept', 'application/json');
-  // Do NOT set Content-Type here; set per-request
+  Session.FPoolGeneration := 0;
+  Session.Init;
 end;
 
 class operator THttpSession.Finalize(var Session: THttpSession);
 begin
-  if Assigned(Session.FClient) then
-    FreeAndNil(Session.FClient);
-  // TSimpleMap uses dynamic arrays and doesn't need manual cleanup
+  Session.Close;
 end;
 
 class operator THttpSession.Copy(constref Source: THttpSession; var Dest: THttpSession);
@@ -489,6 +592,8 @@ begin
   if @Source = @Dest then
     Exit;
 
+  Dest.Close;
+  Dest.FPoolSize := Source.FPoolSize;
   // Copy simple fields
   Dest.FBaseURL := Source.FBaseURL;
   Dest.FCABundle := Source.FCABundle;
@@ -509,30 +614,77 @@ begin
 
   // Copy cookies (a separate copy, not shared)
   Dest.FCookies.Assign(Source.FCookies);
-
-  // Don't copy the client - it will be created on demand
-  if Dest.FClient <> nil then
-    FreeAndNil(Dest.FClient);
-  Dest.FClient := nil;
 end;
 
-function THttpSession.GetClient: TFPHTTPClient;
+procedure THttpSession.TrimPool(Limit: Integer);
+var
+  I, RemoveCount: Integer;
 begin
-  // Defensive programming - initialize fields that might be accessed
-  if Self.FTimeout <= 0 then
-    Self.FTimeout := 30000;
+  RemoveCount := Length(FPool) - Limit;
+  if RemoveCount <= 0 then
+    Exit;
+  for I := 0 to RemoveCount - 1 do
+    FPool[I].Free;
+  System.Delete(FPool, 0, RemoveCount);
+end;
 
-  if Self.FUserAgent = '' then
-    Self.FUserAgent := DEFAULT_USER_AGENT;
+procedure THttpSession.Close;
+begin
+  // A progress callback can close the session during a download. Do not
+  // return the in-flight socket to the pool when the callback finishes.
+  Inc(FPoolGeneration);
+  TrimPool(0);
+end;
 
-  // Create client if needed
-  if Self.FClient = nil then
-  begin
-    Self.FClient := TSessionHTTPClient.Create(nil);
-    Self.FClient.AllowRedirect := True;
-    Self.FClient.IOTimeout := Self.FTimeout;
-  end;
-  Result := Self.FClient;
+procedure THttpSession.SetPoolSize(MaxIdle: Integer);
+begin
+  if MaxIdle < 0 then
+    raise ERequestError.Create('Pool size must be zero or greater');
+  FPoolSize := MaxIdle;
+  TrimPool(MaxIdle);
+end;
+
+function THttpSession.AcquireClient(const URL: string): TFPHTTPClient;
+var
+  URI: TURI;
+  I: Integer;
+begin
+  URI := ParseURI(URL, False);
+  for I := High(FPool) downto 0 do
+    if SameHTTPOrigin(TSessionHTTPClient(FPool[I]).FOrigin, URI) then
+    begin
+      Result := FPool[I];
+      System.Delete(FPool, I, 1);
+      Exit;
+    end;
+  Result := TSessionHTTPClient.Create(nil);
+  Result.AllowRedirect := True;
+end;
+
+procedure THttpSession.ReturnToPool(Client: TFPHTTPClient);
+var
+  I: Integer;
+  C: TSessionHTTPClient;
+begin
+  C := TSessionHTTPClient(Client);
+  // A redirect may have finished at another origin already in the pool.
+  for I := High(FPool) downto 0 do
+    if SameHTTPOrigin(TSessionHTTPClient(FPool[I]).FOrigin, C.FOrigin) then
+    begin
+      FPool[I].Free;
+      System.Delete(FPool, I, 1);
+      Break;
+    end;
+  TrimPool(FPoolSize - 1);
+  // Release request state and the borrowed jar before storing the socket.
+  C.FInitialURL := '';
+  C.CurrentURL := '';
+  C.CookieJar := nil;
+  C.RequestHeaders.Clear;
+  C.ResponseHeaders.Clear;
+  C.Cookies.Clear;
+  SetLength(FPool, Length(FPool) + 1);
+  FPool[High(FPool)] := C;
 end;
 
 function THttpSession.GetFullURL(const URL: string): string;
@@ -559,13 +711,12 @@ var
   I: Integer;
   CookieStr: string;
 begin
-  // Clear any existing headers to prevent conflicts
-  Client.RequestHeaders.Clear;
-  // The session tracks cookies itself; drop the cookies FPC kept from the
-  // previous response so cleared or expired cookies are not resent.
-  Client.Cookies.Clear;
+  if FTimeout <= 0 then
+    FTimeout := 30000;
+  if FUserAgent = '' then
+    FUserAgent := DEFAULT_USER_AGENT;
 
-  // Set headers
+  // New and pooled clients both start with empty request headers.
   for I := 0 to FHeaders.GetCount - 1 do
     Client.AddHeader(FHeaders.GetKey(I), FHeaders.GetValue(I));
 
@@ -574,7 +725,6 @@ begin
   if CookieStr <> '' then
     Client.AddHeader('Cookie', CookieStr);
 
-  // Set timeout
   Client.IOTimeout := FTimeout;
   Client.ConnectTimeout := FConnectTimeout;
   Client.Proxy.Host := FProxyHost;
@@ -860,19 +1010,21 @@ function THttpSession.DoRequest(const Method, URL: string; Body: TStream;
 var
   Client: TSessionHTTPClient;
   FullURL: string;
+  Generation: QWord;
   I: Integer;
 begin
   FullURL := AppendQueryParams(GetFullURL(URL), Params);
-  Client := TSessionHTTPClient(GetClient);
-  Client.CABundle := FCABundle;
-  SetupRequest(Client, FullURL);
-  if ContentType <> '' then
-    Client.AddHeader('Content-Type', ContentType);
-  for I := 0 to High(Headers) do
-    Client.AddHeader(Headers[I].Key, Headers[I].Value);
-
-  Client.CookieJar := @FCookies;
+  Generation := FPoolGeneration;
+  Client := TSessionHTTPClient(AcquireClient(FullURL));
   try
+    Client.CABundle := FCABundle;
+    SetupRequest(Client, FullURL);
+    if ContentType <> '' then
+      Client.AddHeader('Content-Type', ContentType);
+    for I := 0 to High(Headers) do
+      Client.AddHeader(Headers[I].Key, Headers[I].Value);
+    Client.KeepConnection := (FPoolSize > 0) and not RequestsClose(Client.RequestHeaders);
+    Client.CookieJar := @FCookies;
     if Assigned(Target) then
       Result := ExecuteRequest(Client, Method, FullURL, Body, Target,
         OnProgress, OnProgressEvent, FRetryCount, FRetryDelay)
@@ -880,8 +1032,13 @@ begin
       Result := ExecuteRequest(Client, Method, FullURL, Body, FRetryCount,
         FRetryDelay);
     ApplySetCookieHeaders(FCookies, Client.ResponseHeaders, Client.CurrentURL);
+    if Client.Connected and (Generation = FPoolGeneration) and (FPoolSize > 0) then
+    begin
+      ReturnToPool(Client);
+      Client := nil;
+    end;
   finally
-    Client.CookieJar := nil;
+    Client.Free;
   end;
 end;
 
@@ -1339,14 +1496,13 @@ end;
 
 procedure THttpSession.SetCABundle(const FilePath: string);
 begin
+  Close;
   FCABundle := FilePath;
 end;
 
 procedure THttpSession.SetTimeout(Timeout: Integer);
 begin
   FTimeout := Timeout;
-  if FClient <> nil then
-    FClient.IOTimeout := Timeout;
 end;
 
 procedure THttpSession.SetConnectTimeout(Timeout: Integer);
@@ -1359,6 +1515,7 @@ end;
 procedure THttpSession.SetProxy(const Host: string; Port: Integer;
   const UserName: string; const Password: string);
 begin
+  Close;
   FProxyHost := Host;
   FProxyPort := Port;
   FProxyUser := UserName;
@@ -1388,22 +1545,8 @@ end;
 // Cookie Management
 
 procedure THttpSession.ClearCookies;
-var
-  idx: Integer;
 begin
   FCookies.Clear;
-  if Assigned(FClient) then
-  begin
-    FClient.Cookies.Clear;
-    if Assigned(FClient.RequestHeaders) then
-    begin
-      idx := FClient.RequestHeaders.IndexOfName('Cookie');
-      if idx >= 0 then
-      begin
-        FClient.RequestHeaders.Delete(idx);
-      end;
-    end;
-  end;
 end;
 
 function THttpSession.GetCookie(const Name: string): string;
@@ -1424,25 +1567,21 @@ procedure THttpSession.Init;
 begin
   // Init is now an optional reset method. Local variables and fields are
   // initialized automatically by the advanced-record Initialize operator.
-  if Assigned(Self.FClient) then
-    FreeAndNil(Self.FClient);
-  Self.FHeaders.Clear;
-  Self.FCookies.Clear;
-  Self.FClient := nil;
-  Self.FBaseURL := '';
-  Self.FCABundle := '';
-  Self.FUserAgent := DEFAULT_USER_AGENT;
-  Self.FTimeout := 30000; // 30 seconds default timeout
-  Self.FRetryCount := DEFAULT_RETRY_COUNT;
-  Self.FRetryDelay := DEFAULT_RETRY_DELAY_MS;
-  Self.FConnectTimeout := 3000;
-  Self.FProxyHost := '';
-  Self.FProxyPort := 0;
-  Self.FProxyUser := '';
-  Self.FProxyPassword := '';
-
-  // Set default headers
-  Self.FHeaders.SetItem('Accept', 'application/json');
+  Close;
+  FPoolSize := DEFAULT_POOL_SIZE;
+  ClearHeaders;
+  ClearCookies;
+  FBaseURL := '';
+  FCABundle := '';
+  FUserAgent := DEFAULT_USER_AGENT;
+  FTimeout := 30000;
+  FRetryCount := DEFAULT_RETRY_COUNT;
+  FRetryDelay := DEFAULT_RETRY_DELAY_MS;
+  FConnectTimeout := 3000;
+  FProxyHost := '';
+  FProxyPort := 0;
+  FProxyUser := '';
+  FProxyPassword := '';
 end;
 
 end.
