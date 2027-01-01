@@ -39,6 +39,107 @@ TKeyValue.Create('Authorization', 'Bearer ' + Token)
 
 ## THttp
 
+### Prepared requests
+
+Use `Http.Prepare` to inspect or change a request before it leaves your
+program. Only `Send` or `TrySend` opens a connection. A `TPreparedRequest`
+owns its data and needs no `Free`. Assign it to another variable to make
+an independent copy.
+
+#### Try it locally
+
+Start `python tests/http_fixture.py` in the repository root. Save this
+program there as `prepared_demo.pas`.
+
+```pascal
+program prepared_demo;
+
+{$mode objfpc}{$H+}
+
+uses Request;
+
+var
+  Original, Draft: TPreparedRequest;
+  R: TResponse;
+begin
+  Original := Http.Prepare('post', 'http://127.0.0.1:18080/post',
+    '{"name":"Ada"}', 'application/json', [], [KV('team', 'red fox')]);
+  Draft := Original;
+  Draft.SetHeader('X-Trace', 'preview');
+  Draft.Body := '{"name":"Grace"}';
+  WriteLn(Draft.Method, ' ', Draft.URL);
+  WriteLn('Body bytes: ', Draft.HeaderValue('Content-Length'));
+  R := Http.Send(Draft);
+  R.RaiseForStatus;
+  WriteLn('Received: ', R.JSON.GetPath('json.name').AsString);
+  WriteLn('Original: ', Original.Body);
+end.
+```
+
+Compile with `fpc -Fusrc prepared_demo.pas`. Run `.\prepared_demo.exe`
+on Windows or `./prepared_demo` on Linux and macOS.
+
+```text
+POST http://127.0.0.1:18080/post?team=red%20fox
+Body bytes: 16
+Received: Grace
+Original: {"name":"Ada"}
+```
+
+#### Build and edit
+
+Both `Http` and [`Session`](Request.Session.md#prepared-requests) accept
+these forms. As with `Get`, headers come before query parameters.
+
+```pascal
+P := Http.Prepare('GET', URL);
+P := Http.Prepare('GET', URL, [KVBearer(Token)]);
+P := Http.Prepare('GET', URL, Headers, Params);
+P := Http.Prepare('POST', URL, EncodeFormFields([KV('q', 'red fox')]));
+P := Http.Prepare('POST', URL, Data, 'application/json');
+P := Http.Prepare('PATCH', URL, Data, 'application/json', Headers, Params);
+```
+
+| Edit | Effect |
+| --- | --- |
+| `P.Method := 'put'` | Stores `PUT`. The body stays unchanged. |
+| `P.URL := NewURL` | Replaces the entire URL, including its query. Use an absolute HTTP or HTTPS URL. |
+| `P.HeaderNames` and `P.HeaderValue(Name)` | Inspect the headers. A missing value reads as `''`. |
+| `P.SetHeader(Name, Value)` | Replaces a header case-insensitively. The last value wins. |
+| `P.RemoveHeader(Name)` | Removes a header, including a default. Removing `Authorization` also clears Digest credentials. |
+| `P.Body := Data` | Keeps the content type and updates the byte count. Assigning `''` sets an explicit zero-byte body. |
+| `P.SetBody(Data, ContentType)` | Replaces both. An empty content type removes that header. |
+| `P.ClearBody` | Removes the body and its content type. `P.HasBody` becomes `False`. |
+
+An omitted or empty body in `Prepare` starts with `HasBody = False`.
+A nonempty body defaults to `application/x-www-form-urlencoded`.
+Use `PostMultipart` for file uploads. Prepared bodies are held in memory.
+
+The transport supplies `Host` and handles framing. `Content-Length` reflects
+the current body size. Setting `Host`, `Content-Length` or `Transfer-Encoding`
+raises `ERequestError`, as do invalid method or header tokens, line breaks in
+headers and URL credentials. Prepare a new request when changing origin
+(scheme, host or port), or when changing paths with a `Cookie` header.
+This keeps captured credentials and cookies within their intended scope.
+
+#### Send and reuse
+
+```pascal
+R := Http.Send(P);             // Current redirect policy
+R := Http.Send(P, False);      // Stop at the first redirect
+Attempt := Http.TrySend(P);    // TRequestResult
+```
+
+Each call sends the initial request again. A redirect or Digest challenge
+can change the next exchange without changing `P`. Sending a POST twice
+can create two records. `TrySend` catches send failures, including an
+uninitialized request. Any HTTP status counts as a received response.
+Validation errors from `Prepare` and edits occur before `TrySend`.
+
+Treat a prepared request as sensitive. Its URL, body, cookies and
+authorization header may contain secrets. Digest credentials stay private
+and the client computes the Digest header during the exchange.
+
 ### GET
 
 Parameters are inserted before a URL fragment and appended to any existing

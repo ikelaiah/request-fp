@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- [Prepared requests](docs/Request.md#prepared-requests) for `Http` and
+  `THttpSession`. Inspect the URL, edit headers and body, or copy a request
+  before `Send` or `TrySend`. Session preparation captures matching cookies
+  and authentication. Each send uses the current transport settings.
 - [Mutual TLS](docs/SSL-HTTPS-GUIDE.md#mutual-tls) with
   `Session.SetClientCertificate` and `Http.SetClientCertificate`. Use a
   combined PEM or a certificate chain and separate unencrypted key. A

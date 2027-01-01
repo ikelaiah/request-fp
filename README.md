@@ -68,6 +68,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | [Digest authentication](docs/Request.md#digest-authentication) | [`auth=requests.auth.HTTPDigestAuth(user, password)`](https://requests.readthedocs.io/en/latest/user/authentication/#digest-authentication) | `Http.Get(URL, [KVDigest(User, Password)])` |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
+| [Prepare a request](docs/Request.md#prepared-requests) | [`s.prepare_request(req)` then `s.send(p)`](https://requests.readthedocs.io/en/latest/user/advanced/#prepared-requests) | `P := Session.Prepare('GET', URL)` then `Session.Send(P)` |
 | Route HTTPS through an HTTP proxy | `proxies={'https': 'http://proxy.local:3128'}` | `Session.SetProxy('proxy.local', 3128)` |
 | Ignore [proxy environment variables](docs/Request.md#proxy) | `session.trust_env = False` | `Session.SetTrustEnv(False)` |
 | Process binary chunks | `r.iter_content(8192)` | `Http.IterContent(URL, @ReadChunk, 8192)` |
@@ -106,6 +107,22 @@ Response := Http.Get('https://api.example.com/search',
 
 The second array is headers and the third is query parameters.
 `TKeyValue.Create(...)` remains available for existing code.
+
+### Inspect a request before sending it
+
+Declare `P: TPreparedRequest`. You can check the encoded URL, change a
+header or edit the body before opening a connection.
+
+```pascal
+P := Http.Prepare('GET', 'https://api.example.com/search',
+  [], [KV('q', 'free pascal')]);
+WriteLn(P.URL);  // https://api.example.com/search?q=free%20pascal
+P.SetHeader('Accept', 'application/json');
+Response := Http.Send(P);
+```
+
+Use [`Session.Prepare`](docs/Request.Session.md#prepared-requests) to
+include the session's base URL, headers and matching cookies.
 
 ### Authenticate with a client certificate
 

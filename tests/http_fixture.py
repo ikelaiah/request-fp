@@ -60,6 +60,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     def request_details(self):
         parsed = urlsplit(self.path)
         return {
+            "method": self.command,
             "args": single_values(
                 parse_qs(
                     parsed.query,
