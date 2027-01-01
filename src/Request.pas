@@ -626,8 +626,12 @@ type
     class procedure SetConnectTimeout(Milliseconds: Integer); static;
     class function GetConnectTimeout: Integer; static;
 
+    { Read HTTP_PROXY, HTTPS_PROXY and NO_PROXY by default. Explicit
+      proxies take priority. This affects stateless calls only. }
+    class procedure SetTrustEnv(Enabled: Boolean); static;
+    class function GetTrustEnv: Boolean; static;
     { HTTP forward proxy with optional Basic authentication. HTTPS uses
-      CONNECT and verifies the destination. SetProxy('', 0) removes it. }
+      CONNECT. SetProxy('', 0) clears the override. }
     class procedure SetProxy(const Host: string; Port: Integer;
       const UserName: string = ''; const Password: string = ''); static;
   end;
@@ -730,10 +734,8 @@ var
   GRetryCount: Integer = DEFAULT_RETRY_COUNT;
   GRetryDelay: Integer = DEFAULT_RETRY_DELAY_MS;
   GConnectTimeout: Integer = 3000;
-  GProxyHost: string = '';
-  GProxyPort: Integer = 0;
-  GProxyUser: string = '';
-  GProxyPassword: string = '';
+  GProxy: TProxySettings;
+  GTrustEnv: Boolean = True;
   {$IF DEFINED(DARWIN) AND NOT DEFINED(LEGACY_OPENSSL_LOADER)}
   { Full paths to a Homebrew/MacPorts OpenSSL 3, tried before FPC's default search. }
   GDarwinSSLLib: string = '';
@@ -2027,9 +2029,16 @@ var
   end;
 
 begin
+  // Redirects can change the scheme, host or port. Resolve the route for
+  // this exchange before deciding whether to forward or use CONNECT.
+  URI := ParseURI(URL, False);
+  if Client is TRequestHTTPClient then
+  begin
+    C := TRequestHTTPClient(Client);
+    if C.UseEnvironmentProxy then
+      C.ApplyProxy(EnvironmentProxy(URI.Protocol, URI.Host, EffectivePort(URI)));
+  end;
   HasProxy := Client.Proxy.Host <> '';
-  if HasProxy then
-    URI := ParseURI(URL, False);
   UseTunnel := HasProxy and SameText(URI.Protocol, 'https');
   // Proxy credentials belong only on the proxy-facing request.
   if not HasProxy or UseTunnel then
@@ -2163,6 +2172,8 @@ begin
       raise;
     on E: EDecodeError do
       raise EContentDecodingError.Create('Cannot decode response: ' + E.Message);
+    on E: EProxyConfigError do
+      raise EProxyError.Create(E.Message);
     on E: ETunnelError do
       raise EProxyError.Create(E.Message);
     on E: ETLSVerificationError do
@@ -2310,13 +2321,7 @@ begin
   Result.OnRedirect := @GRequestGuard.HandleRedirect;
   Result.IOTimeout := GDefaultTimeout;
   Result.ConnectTimeout := GConnectTimeout;
-  if GProxyHost <> '' then
-  begin
-    Result.Proxy.Host := GProxyHost;
-    Result.Proxy.Port := GProxyPort;
-    Result.Proxy.UserName := GProxyUser;
-    Result.Proxy.Password := GProxyPassword;
-  end;
+  TRequestHTTPClient(Result).ConfigureProxy(GProxy, GTrustEnv);
   ApplyRequestHeaders(Result, Headers, False);
   if (DefaultContentType <> '') and not HasHeader(Headers, 'Content-Type') then
     Result.RequestHeaders.Add('Content-Type: ' + DefaultContentType);
@@ -2697,14 +2702,24 @@ begin
   Result := GConnectTimeout;
 end;
 
+class procedure THttp.SetTrustEnv(Enabled: Boolean);
+begin
+  GTrustEnv := Enabled;
+end;
+
+class function THttp.GetTrustEnv: Boolean;
+begin
+  Result := GTrustEnv;
+end;
+
 class procedure THttp.SetProxy(const Host: string; Port: Integer;
   const UserName: string; const Password: string);
 begin
   ValidateProxy(Host, Port);
-  GProxyHost := Host;
-  GProxyPort := Port;
-  GProxyUser := UserName;
-  GProxyPassword := Password;
+  GProxy.Host := Host;
+  GProxy.Port := Port;
+  GProxy.UserName := UserName;
+  GProxy.Password := Password;
 end;
 
 class function THttp.GetTimeout: Integer;

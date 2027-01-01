@@ -139,6 +139,10 @@ def run(command):
     with tempfile.TemporaryDirectory(prefix="request-fp-tls-") as temp, ExitStack() as stack:
         directory = Path(temp)
         env = dict(os.environ, REQUEST_FP_TEST_CA=str(directory / "root.pem"))
+        # Keep loopback tests independent of the developer's proxy settings.
+        for name in list(env):
+            if name.lower() in ("http_proxy", "https_proxy", "no_proxy", "request_method"):
+                del env[name]
         invalid_servers = []
         targets = {}
         for name, path in certificates(directory):

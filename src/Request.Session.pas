@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fphttpclient, opensslsockets, fpjson, jsonparser,
-  Request, Request.Digest, URIParser;
+  Request, Request.Digest, Request.Proxy, URIParser;
 
 type
 
@@ -134,10 +134,8 @@ type
     FAllowRedirects: Boolean;
     FMaxRedirects: Byte;
     FConnectTimeout: Integer;
-    FProxyHost: string;
-    FProxyPort: Integer;
-    FProxyUser: string;
-    FProxyPassword: string;
+    FProxy: TProxySettings;
+    FTrustEnv: Boolean;
 
     function AcquireClient(const URL: string): TFPHTTPClient;
     procedure ReturnToPool(Client: TFPHTTPClient);
@@ -291,8 +289,11 @@ type
     property MaxRedirects: Byte read FMaxRedirects;
     { Connect timeout in milliseconds (default 3000; 0 = system default). }
     procedure SetConnectTimeout(Timeout: Integer);
-    { HTTP proxy for HTTP and HTTPS. See THttp.SetProxy. SetProxy('', 0)
-      removes it. }
+    { Read proxy environment variables unless SetProxy overrides them.
+      Enabled by default, independent of Http.SetTrustEnv. }
+    procedure SetTrustEnv(Enabled: Boolean);
+    property TrustEnv: Boolean read FTrustEnv write SetTrustEnv;
+    { Override the HTTP proxy for both schemes. SetProxy('', 0) clears it. }
     procedure SetProxy(const Host: string; Port: Integer;
       const UserName: string = ''; const Password: string = '');
     { Sends Authorization: Basic for every request. }
@@ -643,10 +644,8 @@ begin
   Dest.FAllowRedirects := Source.FAllowRedirects;
   Dest.FMaxRedirects := Source.FMaxRedirects;
   Dest.FConnectTimeout := Source.FConnectTimeout;
-  Dest.FProxyHost := Source.FProxyHost;
-  Dest.FProxyPort := Source.FProxyPort;
-  Dest.FProxyUser := Source.FProxyUser;
-  Dest.FProxyPassword := Source.FProxyPassword;
+  Dest.FProxy := Source.FProxy;
+  Dest.FTrustEnv := Source.FTrustEnv;
 
   // Copy headers
   Dest.FHeaders.Clear;
@@ -768,10 +767,6 @@ begin
 
   Client.IOTimeout := FTimeout;
   Client.ConnectTimeout := FConnectTimeout;
-  Client.Proxy.Host := FProxyHost;
-  Client.Proxy.Port := FProxyPort;
-  Client.Proxy.UserName := FProxyUser;
-  Client.Proxy.Password := FProxyPassword;
 
   // Ensure User-Agent is present (session default unless overridden)
   if Client.RequestHeaders.IndexOfName('User-Agent') = -1 then
@@ -1064,6 +1059,7 @@ begin
     Client.MaxRedirects := FMaxRedirects;
     Client.OnRedirect := @Client.HandleRedirect;
     SetupRequest(Client, FullURL);
+    Client.ConfigureProxy(FProxy, FTrustEnv);
     if ContentType <> '' then
       Client.AddHeader('Content-Type', ContentType);
     if FDigest.Enabled then
@@ -1627,15 +1623,22 @@ begin
   FConnectTimeout := Timeout;
 end;
 
+procedure THttpSession.SetTrustEnv(Enabled: Boolean);
+begin
+  if FTrustEnv = Enabled then Exit;
+  Close;
+  FTrustEnv := Enabled;
+end;
+
 procedure THttpSession.SetProxy(const Host: string; Port: Integer;
   const UserName: string; const Password: string);
 begin
   ValidateProxy(Host, Port);
   Close;
-  FProxyHost := Host;
-  FProxyPort := Port;
-  FProxyUser := UserName;
-  FProxyPassword := Password;
+  FProxy.Host := Host;
+  FProxy.Port := Port;
+  FProxy.UserName := UserName;
+  FProxy.Password := Password;
 end;
 
 procedure THttpSession.SetBasicAuth(const UserName, Password: string);
@@ -1717,10 +1720,8 @@ begin
   FRetryDelay := DEFAULT_RETRY_DELAY_MS;
   SetRedirects(True);
   FConnectTimeout := 3000;
-  FProxyHost := '';
-  FProxyPort := 0;
-  FProxyUser := '';
-  FProxyPassword := '';
+  FProxy := Default(TProxySettings);
+  FTrustEnv := True;
 end;
 
 end.
