@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.6.0] - 2027-01-01
+
+See the [release notes and upgrade guide](docs/RELEASE-v1.6.0.md).
+The default user agent is now `Request-FP/1.6.0`.
+
 ### Security
 
 - HTTPS verifies the certificate chain and DNS or IP identity by default
