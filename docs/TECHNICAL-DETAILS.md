@@ -28,6 +28,18 @@ common-name fallback and partial-label wildcards. Missing OpenSSL functions
 fail verification. The functions are resolved from the library handles
 already loaded by FPC.
 
+## Redirects
+
+`FollowRedirects` runs one HTTP exchange per hop. Disabling FPC's own
+redirect loop lets Request-FP return a 3xx with its body when following
+is disabled or `Location` is missing. For a followed redirect, the response
+sink counts and drains the wire bytes without buffering them or reporting
+download progress. Only the [hop metadata](Request.md#redirects) is retained.
+
+Each retry starts a fresh history at the original URL. The session checks
+the destination origin and selects cookies for each hop. Only the final
+connection is eligible to return to the idle pool.
+
 ## Response decoding
 
 `Request.Compression` uses Free Pascal's PasZLib units. No external zlib
@@ -77,8 +89,8 @@ Two details of FPC's HTTP client matter here.
   per hop, leaving all retry decisions to `RunWithRetries`. This prevents
   a lost POST response from triggering a second POST.
 - [HTTP/1.1 persistence](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3)
-  requires reading the entire response before reuse. FPC can skip redirect
-  bodies or leave chunk trailers unread. The pool accepts bodyless responses
+  requires reading the entire response before reuse. FPC can leave chunk
+  trailers unread. The pool accepts bodyless responses
   and complete fixed-length bodies. Before reuse, a nonblocking socket check
   also rejects pending data, errors and peer shutdowns.
 

@@ -234,6 +234,27 @@ Response := Session.PostMultipart('/upload',
   [KV('file', 'avatar.png')]);
 ```
 
+## Redirects
+
+Each session starts with redirects enabled and a 16-hop limit, independent
+of `Http.SetRedirects`. The policy applies to all methods and downloads.
+
+```pascal
+Session.SetRedirects(True, 5);
+Response := Session.Get('/login', False);  // inspect this response only
+if Response.IsRedirect then
+  WriteLn(Response.HeaderValue('Location'));
+
+Response := Session.Get('/report');       // follows up to five hops
+WriteLn(Response.URL);
+```
+
+Read `Session.AllowRedirects` and `Session.MaxRedirects` to inspect the
+current policy. `Session.SetRedirects(False)` stops following. Cookies
+from the returned response still enter the session jar. `Close` keeps the
+settings and `Init` restores the defaults. See [redirect history and method
+changes](Request.md#redirects) for the rules shared by both APIs.
+
 ## Response compression
 
 Sessions [decode gzip and deflate](Request.md#response-compression) automatically.
@@ -405,8 +426,11 @@ THttpSession = record
 
   // Requests
   function Get(const URL: string): TResponse;
+  function Get(const URL: string; AllowRedirects: Boolean): TResponse;
   function Get(const URL: string; const Headers: array of TKeyValue): TResponse;
   function Get(const URL: string; const Headers, Params: array of TKeyValue): TResponse;
+  function Get(const URL: string; const Headers, Params: array of TKeyValue;
+    AllowRedirects: Boolean): TResponse;
   function GetWithParams(const URL: string; const Params: array of TKeyValue): TResponse;
   function Post(const URL: string; const Body: string = '';
     const ContentType: string = 'application/x-www-form-urlencoded'): TResponse;
@@ -442,6 +466,7 @@ THttpSession = record
   procedure SetTimeout(Timeout: Integer);
   procedure SetCABundle(const FilePath: string);
   procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
+  procedure SetRedirects(AllowRedirects: Boolean; MaxRedirects: Integer = 16);
   procedure SetConnectTimeout(Timeout: Integer);
   procedure SetProxy(const Host: string; Port: Integer;
     const UserName: string = ''; const Password: string = '');

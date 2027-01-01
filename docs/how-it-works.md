@@ -12,8 +12,10 @@ What happens between `Http.Get` and the `TResponse` you get back.
    for a usable connection to this origin. Every new HTTPS connection
    [verifies the certificate chain and server name](SSL-HTTPS-GUIDE.md#server-identity)
    before sending HTTP data. HTTP can use a configured proxy.
-3. **Follow redirects.** HTTPS cannot redirect to HTTP. Cookies are re-matched for each new URL, and
-   explicit `Authorization` and `Cookie` headers are stripped on a change of origin.
+3. **Follow redirects.** Each [followed hop](Request.md#redirects) enters
+   `Response.History`. HTTPS cannot redirect to HTTP. Cookies are matched
+   for each URL, and a change of origin drops explicit `Authorization` and
+   `Cookie` headers.
 4. **Read the body.** Request-FP [decodes gzip and deflate](Request.md#response-compression)
    as bytes arrive. It checks the wire length separately. A short fixed-length
    2xx transfer is a network failure even when the status is 200.

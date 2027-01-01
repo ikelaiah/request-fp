@@ -20,6 +20,12 @@ var
 // GET
 Response := Http.Get('https://api.example.com/users');
 
+// Redirects
+Response := Http.Get(URL, False);  // return the first response
+if Response.IsRedirect then WriteLn(Response.HeaderValue('Location'));
+Http.SetRedirects(True, 5);        // limit future stateless calls
+Http.SetRedirects(True);           // restore 16 hops
+
 // Query parameters (UTF-8 percent-encoded automatically)
 Response := Http.GetWithParams('https://api.example.com/search', [
   KV('q', 'free pascal'),
@@ -75,6 +81,8 @@ text or JSON. Assign `''` to detect the charset again.
 
 ```pascal
 WriteLn(Response.StatusCode);
+WriteLn(Response.URL);
+WriteLn(Length(Response.History), ' redirects');
 WriteLn(Response.Encoding); // source charset
 WriteLn(Response.Text);     // UTF-8
 WriteLn(Response.HeaderValue('Content-Type'));
@@ -223,6 +231,7 @@ Session.SetRetry(0, 0);   // per session
 
 ```pascal
 except
+  on E: ETooManyRedirects do ...     // redirect limit reached
   on E: EContentDecodingError do ... // bad encoding or size limit
   on E: ECertificateError do ...  // certificate, hostname or CA file
   on E: ETimeoutError do ...  // connect or I/O timeout

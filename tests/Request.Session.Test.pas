@@ -1271,6 +1271,7 @@ begin
   AssertEquals(200, Response.StatusCode);
   AssertTrue('The redirect target cookie stays on its host',
     Response.JSON.FindPath('headers.Cookie') = nil);
+  AssertEquals('Only the final attempt is shown', 0, Length(Response.History));
   AssertEquals('The retry uses the original credentials', 'Bearer original',
     Response.JSON.GetPath('headers.Authorization').AsString);
 end;

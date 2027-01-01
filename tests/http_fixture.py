@@ -149,13 +149,32 @@ class RequestHandler(BaseHTTPRequestHandler):
         )
         self.send_json(details)
 
-    def send_redirect(self, location, cookies=()):
-        self.send_response(302)
-        self.send_header("Location", location)
+    def send_redirect(self, location, cookies=(), status=302, body=b""):
+        self.send_response(status)
+        if location is not None:
+            self.send_header("Location", location)
         for cookie in cookies:
             self.send_header("Set-Cookie", cookie)
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_redirect_route(self, path):
+        if path not in ("/redirect-to", "/redirect/2", "/redirect/1",
+                        "/redirect/loop", "/redirect/missing"):
+            return False
+        self.read_body()
+        if path == "/redirect-to":
+            args = single_values(parse_qs(urlsplit(self.path).query, keep_blank_values=True))
+            self.send_redirect(args.get("url", "/get"), status=int(args.get("status", 302)))
+        elif path == "/redirect/missing":
+            self.send_redirect(None, body=b"no location")
+        else:
+            target = {"/redirect/2": "1", "/redirect/1": "../health",
+                      "/redirect/loop": "loop"}[path]
+            self.send_redirect(target, body=b"redirecting")
+        return True
 
     def send_cookie_routes(self, path):
         """Cookie and redirect helpers. Returns True if handled."""
@@ -193,8 +212,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                 ["{}={}; Path=/".format(args.get("name", "c"),
                                         args.get("value", "1"))],
             )
-        elif path == "/redirect-to":
-            self.send_redirect(args.get("url", "/get"))
         else:
             return False
         return True
@@ -283,8 +300,8 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
 
-        if (self.send_status(path) or self.send_cookie_routes(path)
-                or self.send_flaky(path)):
+        if (self.send_status(path) or self.send_redirect_route(path)
+                or self.send_cookie_routes(path) or self.send_flaky(path)):
             pass
         elif path in ("/gzip", "/deflate"):
             self.send_encoded(path)
@@ -471,7 +488,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if self.send_flaky(path):
+        if self.send_redirect_route(path) or self.send_flaky(path):
             pass
         elif path == "/upload-summary":
             self.send_upload_summary()
@@ -480,7 +497,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlsplit(self.path).path
-        if not (self.send_flaky(path) or self.send_status(path)):
+        if not (self.send_redirect_route(path) or self.send_flaky(path) or self.send_status(path)):
             self.send_body_echo()
 
     def do_PATCH(self):
@@ -490,7 +507,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path = urlsplit(self.path).path
-        if self.send_flaky(path):
+        if self.send_redirect_route(path) or self.send_flaky(path):
             return
         status = 200
         if path.startswith("/status/"):

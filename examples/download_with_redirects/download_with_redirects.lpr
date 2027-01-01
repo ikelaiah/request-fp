@@ -1,33 +1,34 @@
-// Example: Downloading a file with automatic redirect handling (loads entire file in memory)
+// Start the local server with python tests/http_fixture.py.
 program download_with_redirects;
 
-uses Request, SysUtils, Classes;
+{$mode objfpc}{$H+}
+
+uses Request, SysUtils;
+
+const
+  URL = 'http://127.0.0.1:18080/redirect/2';
 
 var
   Response: TResponse;
-  FileStream: TFileStream;
+  Hop: TRedirect;
   FileName: string;
- 
 begin
-  FileName := GetTempDir + 'test_redirect_auto.txt';
+  // Inspect the first response without changing how downloads behave.
+  Response := Http.Get(URL, False);
+  if Response.IsRedirect then
+    WriteLn('First Location = ', Response.HeaderValue('Location'));
 
-  // Simple GET request - redirects are now handled automatically!
-  Response := Http.Get('http://httpbin.org/redirect/3');
-
-  WriteLn('Final status: ', Response.StatusCode);
-
-  if Response.OK and (Length(Response.Text) > 0) then
-  begin
-    FileStream := TFileStream.Create(FileName, fmCreate);
-    try
-      FileStream.WriteBuffer(Pointer(Response.Text)^, Length(Response.Text));
-      WriteLn('File downloaded to: ', FileName);
-      WriteLn('Response size: ', Length(Response.Text), ' bytes');
-    finally
-      FileStream.Free;
-    end;
-  end
-  else
-    WriteLn('Download failed, status: ', Response.StatusCode);
+  FileName := GetTempFileName(GetTempDir, 'rfp');
+  try
+    Response := Http.Download(URL, FileName);
+    Response.RaiseForStatus;
+    for Hop in Response.History do
+      WriteLn(Hop.StatusCode, '  ', Hop.Method, ' ', Hop.URL, ' -> ', Hop.NextURL);
+    WriteLn(Response.StatusCode, '  ', Response.URL);
+    WriteLn('Saved to ', FileName);
+  except
+    DeleteFile(FileName);
+    raise;
+  end;
 end.
 
