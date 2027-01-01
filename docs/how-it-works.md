@@ -41,8 +41,8 @@ no client object to free, and `Response.JSON` is owned by the response.
 - Waits double each time: 250 ms, then 500 ms by default.
 - `Retry-After` replaces the wait. If it is longer than the timeout, the
   response is returned straight away so your code can decide.
-- Each retry starts at the initial URL with the original headers. A download
-  is not retried once bytes have reached the destination stream.
+- Each retry starts at the initial URL with the original headers. Delivery
+  to a stream or callback ends retries for that request.
 
 Change it with `Http.SetRetry(Count, FirstDelayMS)`; `SetRetry(0, 0)` turns
 it off.
@@ -58,6 +58,31 @@ it off.
 - A redirect to a different scheme, host or effective port drops explicit
   `Authorization` and `Cookie` headers. Manual cookies stay scoped to the
   original origin during redirects. Server cookies follow their own rules.
+
+## Streaming responses
+
+For a successful GET, [IterContent and IterLines](Request.md#streaming-chunks-and-lines)
+deliver data to a callback as it arrives. The same decompressor feeds both.
+
+```text
+                                   ┌─ IterContent → bounded chunks
+HTTP body → decompress if needed ──┤
+                                   └─ IterLines   → complete lines
+```
+
+Here is what happens if you keep reading the local `/stream-lines` feed
+to the end. The two bytes `C3 A9` spell `é` in UTF-8.
+
+| Input | Bytes received | Lines delivered | Bytes held for later |
+| --- | --- | --- | --- |
+| Chunk 1 | `alpha\r` | `alpha` | None |
+| Chunk 2 | `\n\ncaf\xC3` | One blank line | `caf\xC3` |
+| Chunk 3 | `\xA9\rgamma\nlast` | `café`, then `gamma` | `last` |
+| Transfer complete | | `last` | None |
+
+A CR ends a line immediately. The first LF in chunk 2 completes that
+same line ending. The second LF produces the blank line. Returning
+`False` at `gamma` skips `last`, even when those bytes have already arrived.
 
 ## Streaming downloads
 

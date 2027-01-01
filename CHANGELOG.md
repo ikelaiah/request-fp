@@ -15,6 +15,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- [Stream chunks and lines](docs/Request.md#streaming-chunks-and-lines)
+  with `Http.IterContent` and `Http.IterLines` or their session equivalents.
+  Return `False` from the callback to stop reading and check `Response.Stopped`.
 - `Response.URL`, `History` and `IsRedirect` expose the final URL and
   [redirect path](docs/Request.md#redirects). Use `Get(URL, False)` to
   inspect one response or `SetRedirects` to configure stateless calls

@@ -4,6 +4,9 @@ unit Test.Support;
 
 interface
 
+{ Compare raw bytes without transcoding literals to the system code page. }
+procedure AssertBytes(const Expected, Actual: RawByteString);
+
 function TestBaseURL: string;
 function TestURL(const Path: string): string;
 function TestFailureURL: string;
@@ -16,7 +19,16 @@ function HasPartialDownload(const Path: string): Boolean;
 implementation
 
 uses
-  SysUtils;
+  SysUtils, fpcunit;
+
+procedure AssertBytes(const Expected, Actual: RawByteString);
+var
+  I: SizeInt;
+begin
+  TAssert.AssertEquals('Byte count', Length(Expected), Length(Actual));
+  for I := 1 to Length(Expected) do
+    TAssert.AssertEquals('Byte ' + IntToStr(I), Ord(Expected[I]), Ord(Actual[I]));
+end;
 
 function TestBaseURL: string;
 begin

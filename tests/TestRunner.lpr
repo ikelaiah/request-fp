@@ -12,6 +12,7 @@ uses
   , Request.Compression.Test
   , Request.Encoding.Test
   , Request.Redirect.Test
+  , Request.Streaming.Test
   , Request.TLS.Test
   , Request.Session.Test;
 

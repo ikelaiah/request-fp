@@ -114,6 +114,24 @@ Http.SetConnectTimeout(5000);
 Http.SetProxy('proxy.local', 3128);        // http:// only; ('', 0) removes
 ```
 
+## Streaming responses
+
+```pascal
+function ReadLine(const Line: string): Boolean;
+begin
+  WriteLn(Line);
+  Result := Line <> 'done';  // False stops the transfer
+end;
+
+Response := Http.IterLines(URL, @ReadLine);
+Response.RaiseForStatus;
+if Response.Stopped then WriteLn('Stopped early');
+```
+
+For binary data, use `Http.IterContent(URL, @ReadChunk, 8192)` with
+`function ReadChunk(const Chunk: TBytes): Boolean`. Both methods also
+work on sessions. See the [complete example](Request.md#streaming-chunks-and-lines).
+
 ## Downloads
 
 ```pascal

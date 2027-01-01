@@ -19,6 +19,8 @@ const
   DEFAULT_RETRY_COUNT = 2;
   DEFAULT_RETRY_DELAY_MS = 250;
   DEFAULT_MAX_REDIRECTS = 16;
+  DEFAULT_CHUNK_SIZE = 8192;
+  DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
   {$IFDEF DEBUG}
     DEBUG_MODE = True;
   {$ELSE}
@@ -43,6 +45,12 @@ type
     or when the server sends no Content-Length. Raise an exception to cancel. }
   TProgressProc = procedure(Received, Total: Int64);
   TProgressEvent = procedure(Received, Total: Int64) of object;
+
+  { Return True to continue reading, False to stop the transfer. }
+  TChunkFunc = function(const Chunk: TBytes): Boolean;
+  TChunkEvent = function(const Chunk: TBytes): Boolean of object;
+  TLineFunc = function(const Line: string): Boolean;
+  TLineEvent = function(const Line: string): Boolean of object;
 
   { TKeyValue - Simple key-value pair }
   TKeyValue = record
@@ -79,6 +87,8 @@ type
     function GetJSON: TJSONData;
   public
     StatusCode: Integer;
+    { True if an IterContent or IterLines callback requested an early stop. }
+    Stopped: Boolean;
     { URL that returned this response and redirects followed to reach it. }
     URL: string;
     History: TRedirectHistory;
@@ -192,6 +202,31 @@ type
     { Replaces FilePath with the partial file. Raises ERequestError on failure. }
     procedure Commit;
     property Stream: TFileStream read FStream;
+  end;
+
+  { Write-only adapter shared by Http and THttpSession. Use IterContent
+    or IterLines to have the request manage its lifetime. }
+  TBodyIterator = class(TStream)
+  private
+    FChunkFunc: TChunkFunc;
+    FChunkEvent: TChunkEvent;
+    FLineFunc: TLineFunc;
+    FLineEvent: TLineEvent;
+    FLimit: Integer;
+    FPending: TMemoryStream;
+    FSkipLF: Boolean;
+    procedure WriteChunks(Data: PByte; Count: Integer);
+    procedure WriteLines(Data: PByte; Count: Integer);
+    procedure Append(Data: PByte; Count: Integer);
+    procedure EmitLine;
+    procedure Finish;
+  public
+    constructor CreateChunks(SizeLimit: Integer; Func: TChunkFunc; Event: TChunkEvent);
+    constructor CreateLines(SizeLimit: Integer; Func: TLineFunc; Event: TLineEvent);
+    destructor Destroy; override;
+    function Read(var Buffer; Count: LongInt): LongInt; override;
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
   end;
 
   { Global HTTP functions }
@@ -524,6 +559,19 @@ type
     class function TryDownload(const URL, FilePath: string; const Headers, Params: array of TKeyValue): TRequestResult; static; overload;
     class function TryDownload(const URL, FilePath: string; const Headers, Params: array of TKeyValue; OnProgress: TProgressProc): TRequestResult; static; overload;
     class function TryDownload(const URL, FilePath: string; const Headers, Params: array of TKeyValue; OnProgress: TProgressEvent): TRequestResult; static; overload;
+
+    { Visit nonempty chunks of up to ChunkSize bytes as a 2xx GET arrives.
+      Return False to stop. Non-2xx bodies remain available in Response.Text. }
+    class function IterContent(const URL: string; OnChunk: TChunkFunc;
+      ChunkSize: Integer = DEFAULT_CHUNK_SIZE): TResponse; static; overload;
+    class function IterContent(const URL: string; OnChunk: TChunkEvent;
+      ChunkSize: Integer = DEFAULT_CHUNK_SIZE): TResponse; static; overload;
+    { Visit byte strings without CR, LF or CRLF. Keeps blank lines and a
+      final unterminated line. MaxLineBytes excludes the line ending. }
+    class function IterLines(const URL: string; OnLine: TLineFunc;
+      MaxLineBytes: Integer = DEFAULT_MAX_LINE_BYTES): TResponse; static; overload;
+    class function IterLines(const URL: string; OnLine: TLineEvent;
+      MaxLineBytes: Integer = DEFAULT_MAX_LINE_BYTES): TResponse; static; overload;
 
     { Streams a GET response into Stream (written at its current position).
       Same rules as Download: only a 2xx body is written to Stream; any other
@@ -960,6 +1008,7 @@ begin
   Response.FUnsupportedCoding := False;
   Response.FJSON := nil;  // Will be created on-demand in GetJSON
   Response.StatusCode := 0;
+  Response.Stopped := False;
 end;
 
 class operator TResponse.Finalize(var Response: TResponse);
@@ -986,6 +1035,7 @@ begin
   Dest.FText := Source.FText;
   Dest.FUnsupportedCoding := Source.FUnsupportedCoding;
   Dest.StatusCode := Source.StatusCode;
+  Dest.Stopped := Source.Stopped;
   Dest.URL := Source.URL;
   Dest.History := System.Copy(Source.History);
   Dest.FJSON := nil; // Prevent double-free
@@ -1502,6 +1552,146 @@ begin
 end;
 
 type
+  { Unwind the decoder and HTTP reader immediately. Their normal cleanup
+    closes the incomplete connection before RunRequest returns the headers. }
+  EStopIteration = class(Exception);
+
+constructor TBodyIterator.CreateChunks(SizeLimit: Integer; Func: TChunkFunc;
+  Event: TChunkEvent);
+begin
+  inherited Create;
+  if not Assigned(Func) and not Assigned(Event) then
+    raise ERequestError.Create('Chunk callback cannot be nil');
+  if SizeLimit <= 0 then
+    raise ERequestError.Create('Chunk size must be positive');
+  FLimit := SizeLimit;
+  FChunkFunc := Func;
+  FChunkEvent := Event;
+end;
+
+constructor TBodyIterator.CreateLines(SizeLimit: Integer; Func: TLineFunc;
+  Event: TLineEvent);
+begin
+  inherited Create;
+  if not Assigned(Func) and not Assigned(Event) then
+    raise ERequestError.Create('Line callback cannot be nil');
+  if SizeLimit <= 0 then
+    raise ERequestError.Create('Line size limit must be positive');
+  FLimit := SizeLimit;
+  FLineFunc := Func;
+  FLineEvent := Event;
+  FPending := TMemoryStream.Create;
+end;
+
+destructor TBodyIterator.Destroy;
+begin
+  FPending.Free;
+  inherited Destroy;
+end;
+
+function TBodyIterator.Read(var Buffer; Count: LongInt): LongInt;
+begin
+  Result := 0;
+  raise EStreamError.Create('TBodyIterator is write-only');
+end;
+
+function TBodyIterator.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  Result := 0;
+  raise EStreamError.Create('TBodyIterator cannot seek');
+end;
+
+function TBodyIterator.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  Result := Count;
+  if Count <= 0 then Exit;
+  if Assigned(FPending) then
+    WriteLines(@Buffer, Count)
+  else
+    WriteChunks(@Buffer, Count);
+end;
+
+procedure TBodyIterator.WriteChunks(Data: PByte; Count: Integer);
+var
+  Chunk: TBytes;
+  N: Integer;
+  More: Boolean;
+begin
+  while Count > 0 do
+  begin
+    N := Count;
+    if N > FLimit then N := FLimit;
+    // A callback can retain a chunk after this write returns.
+    SetLength(Chunk, N);
+    Move(Data^, Chunk[0], N);
+    if Assigned(FChunkFunc) then
+      More := FChunkFunc(Chunk)
+    else
+      More := FChunkEvent(Chunk);
+    if not More then raise EStopIteration.Create('');
+    Inc(Data, N);
+    Dec(Count, N);
+  end;
+end;
+
+procedure TBodyIterator.Append(Data: PByte; Count: Integer);
+begin
+  if Count = 0 then Exit;
+  if FPending.Position + Count > FLimit then
+    raise ERequestError.CreateFmt('Response line exceeds %d bytes', [FLimit]);
+  FPending.WriteBuffer(Data^, Count);
+end;
+
+procedure TBodyIterator.EmitLine;
+var
+  Line: string;
+  More: Boolean;
+begin
+  SetString(Line, PAnsiChar(FPending.Memory), FPending.Position);
+  FPending.Position := 0;
+  if Assigned(FLineFunc) then
+    More := FLineFunc(Line)
+  else
+    More := FLineEvent(Line);
+  if not More then raise EStopIteration.Create('');
+end;
+
+procedure TBodyIterator.WriteLines(Data: PByte; Count: Integer);
+var
+  Start, I: Integer;
+begin
+  Start := 0;
+  // Emit on CR immediately, even if its optional LF arrives much later.
+  if FSkipLF and (Data[0] = 10) then Inc(Start);
+  FSkipLF := False;
+  I := Start;
+  while I < Count do
+  begin
+    if Data[I] in [10, 13] then
+    begin
+      Append(Data + Start, I - Start);
+      EmitLine;
+      if Data[I] = 13 then
+      begin
+        if I + 1 = Count then
+          FSkipLF := True
+        else if Data[I + 1] = 10 then
+          Inc(I);
+      end;
+      Start := I + 1;
+    end;
+    Inc(I);
+  end;
+  Append(Data + Start, Count - Start);
+end;
+
+procedure TBodyIterator.Finish;
+begin
+  if Assigned(FPending) and (FPending.Position > 0) then
+    EmitLine;
+end;
+
+type
   { A single response path for buffered requests and downloads. Position
     tracks wire bytes for HTTP framing. Received counts only decoded bytes
     delivered to the caller's stream, including for retry decisions. }
@@ -1599,8 +1789,10 @@ begin
     FBuffered.WriteBuffer(Buffer, Count);
     Exit;
   end;
-  FTarget.WriteBuffer(Buffer, Count);
+  // A callback can consume data and then raise a network error. Retrying
+  // that write would deliver the same bytes twice.
   Inc(FReceived, Count);
+  FTarget.WriteBuffer(Buffer, Count);
   if Assigned(FOnProgress) then
     FOnProgress(FReceived, FTotal);
   if Assigned(FOnProgressEvent) then
@@ -1629,6 +1821,8 @@ procedure TResponseSink.Finish;
 begin
   if Assigned(FDecoder) then
     FDecoder.Finish;
+  if FTarget is TBodyIterator then
+    TBodyIterator(FTarget).Finish;
 end;
 
 { TDownloadFile }
@@ -1778,6 +1972,7 @@ begin
   StartTick := GetTickCount64;
   try
     CurrentMethod := Method;
+    Result.Stopped := False;
     Result.URL := URL;
     PreviousHandler := Client.OnGetSocketHandler;
     Client.OnGetSocketHandler := @GRequestGuard.GetSocketHandler;
@@ -1794,14 +1989,12 @@ begin
     if Client.ResponseStatusCode <= 0 then
       raise ENetworkError.Create(
         'Network Error: connection closed without a response');
-    Result.StatusCode := Client.ResponseStatusCode;
-    Result.FHeaders := Client.ResponseHeaders.Text;
-    if Result.OK then
+    if (Client.ResponseStatusCode >= 200) and (Client.ResponseStatusCode <= 299) then
       CheckResponseLength(Client, CurrentMethod, Sink.WireBytes);
     Sink.Finish;
-    Result.SetContent(ReadBodyBytes(Sink.Buffered));
-    Result.FUnsupportedCoding := Sink.FUnsupportedCoding;
   except
+    on E: EStopIteration do
+      Result.Stopped := True;
     on E: ERequestError do
       raise;
     on E: EDecodeError do
@@ -1811,6 +2004,10 @@ begin
     on E: Exception do
       raise CreateRequestError(E, GetTickCount64 - StartTick, Client.IOTimeout);
   end;
+  Result.StatusCode := Client.ResponseStatusCode;
+  Result.FHeaders := Client.ResponseHeaders.Text;
+  Result.SetContent(ReadBodyBytes(Sink.Buffered));
+  Result.FUnsupportedCoding := Sink.FUnsupportedCoding;
 end;
 
 function IsRetryableMethod(const Method: string): Boolean;
@@ -2051,6 +2248,7 @@ begin
   R.Response.URL := '';
   R.Response.History := nil;
   R.Response.StatusCode := 0;
+  R.Response.Stopped := False;
 end;
 
 { Multipart }
@@ -2865,6 +3063,39 @@ end;
 class function THttp.TryDownload(const URL, FilePath: string; const Headers, Params: array of TKeyValue; OnProgress: TProgressEvent): TRequestResult;
 begin
   Result := TryDownloadFile(URL, FilePath, Headers, Params, nil, OnProgress);
+end;
+
+function IterateGet(const URL: string; Target: TBodyIterator): TResponse;
+begin
+  try
+    Result := THttp.GetToStream(URL, Target);
+  finally
+    Target.Free;
+  end;
+end;
+
+class function THttp.IterContent(const URL: string; OnChunk: TChunkFunc;
+  ChunkSize: Integer): TResponse;
+begin
+  Result := IterateGet(URL, TBodyIterator.CreateChunks(ChunkSize, OnChunk, nil));
+end;
+
+class function THttp.IterContent(const URL: string; OnChunk: TChunkEvent;
+  ChunkSize: Integer): TResponse;
+begin
+  Result := IterateGet(URL, TBodyIterator.CreateChunks(ChunkSize, nil, OnChunk));
+end;
+
+class function THttp.IterLines(const URL: string; OnLine: TLineFunc;
+  MaxLineBytes: Integer): TResponse;
+begin
+  Result := IterateGet(URL, TBodyIterator.CreateLines(MaxLineBytes, OnLine, nil));
+end;
+
+class function THttp.IterLines(const URL: string; OnLine: TLineEvent;
+  MaxLineBytes: Integer): TResponse;
+begin
+  Result := IterateGet(URL, TBodyIterator.CreateLines(MaxLineBytes, nil, OnLine));
 end;
 
 class function THttp.GetToStream(const URL: string; Stream: TStream): TResponse;

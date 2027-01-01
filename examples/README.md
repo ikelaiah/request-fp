@@ -50,6 +50,9 @@ On Linux:
 ./example-bin/easy_get
 ```
 
+For a standalone program you can copy and run against the local server,
+see [Stream chunks and lines](../docs/Request.md#streaming-chunks-and-lines).
+
 ## Included examples
 
 - `easy_get` — one-off GET request

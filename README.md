@@ -66,6 +66,8 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Verify HTTPS | Enabled by default | Enabled by default |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
+| Process binary chunks | `r.iter_content(8192)` | `Http.IterContent(URL, @ReadChunk, 8192)` |
+| Read a live feed | `r.iter_lines()` | `Http.IterLines(URL, @ReadLine)` |
 | Stream to disk | `stream=True` and `iter_content()` | `Http.Download(URL, FilePath)` |
 
 Two defaults matter when porting code. [Python Requests](https://requests.readthedocs.io/en/latest/user/advanced/)
@@ -198,6 +200,24 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 
 The key in the files array is the form field name; the value is the local file
 path.
+
+### Read a feed as it arrives
+
+```pascal
+function ReadLine(const Line: string): Boolean;
+begin
+  WriteLn(Line);
+  Result := Line <> 'done';  // False stops the transfer
+end;
+
+Response := Http.IterLines(URL, @ReadLine);
+Response.RaiseForStatus;
+```
+
+`Http` and `THttpSession` call your function on the current thread. Use
+`IterContent` for binary data or `IterLines` for logs and line-delimited JSON.
+The [runnable streaming example](docs/Request.md#streaming-chunks-and-lines)
+shows both, including a line split across network reads.
 
 ### Download a large file
 
@@ -359,6 +379,8 @@ Http.Head(URL)
 Http.PostMultipart(URL, Fields, Files)
 Http.Download(URL, FilePath)
 Http.GetToStream(URL, Stream)
+Http.IterContent(URL, @ReadChunk)
+Http.IterLines(URL, @ReadLine)
 Http.SetTimeout(10000)
 Http.SetRedirects(True, 5)
 Http.SetRetry(2, 250)   // default; SetRetry(0, 0) disables
@@ -368,6 +390,7 @@ Response.StatusCode
 Response.URL
 Response.History
 Response.IsRedirect
+Response.Stopped
 Response.Encoding
 Response.Text
 Response.Bytes
