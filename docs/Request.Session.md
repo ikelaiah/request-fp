@@ -165,6 +165,34 @@ with:
 Session.SetUserAgent('MyApp/1.0');
 ```
 
+## Digest authentication
+
+Set the base URL and credentials once. Request-FP answers the first
+`401` challenge and reuses it for later requests to that origin. It
+computes a fresh `Authorization` header for each method and URL.
+
+```pascal
+Session.SetBaseURL('https://api.example.com');
+Session.SetDigestAuth(UserName, Password);
+Response := Session.Get('/profile');
+Response.RaiseForStatus;
+Response := Session.Get('/messages');
+```
+
+The origin includes scheme, host and effective port. Without a base URL,
+the first request selects the origin. Changing the base URL later cannot
+move existing credentials to another origin. Use a separate session for
+each service. A copy starts with the same credentials and an empty
+challenge cache.
+
+Use `Session.Get(URL, [KVDigest(UserName, Password)])` for a one-call
+override. An explicit `Authorization` header also takes precedence for
+that call. `SetBasicAuth`, `SetBearerToken` or `SetHeader('Authorization', ...)`
+replace session Digest credentials. `SetDigestAuth('', '')` clears
+authentication. `ClearHeaders` and `Init` clear it too.
+
+See [supported challenges and the runnable example](Request.md#digest-authentication).
+
 ## JSON
 
 Post a JSON string:
@@ -503,6 +531,7 @@ THttpSession = record
   procedure SetProxy(const Host: string; Port: Integer;
     const UserName: string = ''; const Password: string = '');
   procedure SetBasicAuth(const UserName, Password: string);
+  procedure SetDigestAuth(const UserName, Password: string);
   procedure SetBearerToken(const Token: string);
 
   // State

@@ -127,7 +127,7 @@ response's JSON tree. Copy any values you need before reassigning `Response`.
 ## Using your own service
 
 Add `src` to your project or copy `Request.pas`, `Request.TLS.pas`,
-`Request.Proxy.pas`, `Request.Compression.pas` and `Request.Encoding.pas`.
+`Request.Proxy.pas`, `Request.Digest.pas`, `Request.Compression.pas` and `Request.Encoding.pas`.
 Include `Request.Session.pas` for sessions.
 Switch to the service's HTTPS URL.
 Request-FP verifies the certificate and hostname automatically. See

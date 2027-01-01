@@ -7,7 +7,7 @@ interface
 
 uses
   Classes, SysUtils, fphttpclient, opensslsockets, fpjson, jsonparser,
-  Request;
+  Request, Request.Digest, URIParser;
 
 type
 
@@ -122,6 +122,8 @@ type
     FPoolSize: Integer;
     FPoolGeneration: QWord;
     FHeaders: TSimpleMap;
+    FDigest: TDigestAuth;
+    FDigestOrigin: TURI;
     FCookies: TCookieJar;
     FBaseURL: string;
     FCABundle: string;
@@ -295,6 +297,9 @@ type
       const UserName: string = ''; const Password: string = '');
     { Sends Authorization: Basic for every request. }
     procedure SetBasicAuth(const UserName, Password: string);
+    { Use Digest for the base origin, or the first request's origin.
+      An empty user name clears authentication. }
+    procedure SetDigestAuth(const UserName, Password: string);
     { Sends Authorization: Bearer for every request. }
     procedure SetBearerToken(const Token: string);
 
@@ -310,7 +315,7 @@ type
 implementation
 
 uses
-  DateUtils, URIParser, Request.TLS, ssockets
+  DateUtils, Request.TLS, ssockets
   {$IFDEF WINDOWS}, WinSock2{$ENDIF}
   {$IFDEF UNIX}, BaseUnix{$ENDIF};
 
@@ -329,6 +334,7 @@ type
     FHandler: TSocketHandler; // borrowed while Connected
     function SocketIdle: Boolean;
     function ResponseComplete(HeadersOnly: Boolean; Written: Int64): Boolean;
+    procedure UpdateCookies(const Source, Dest: string);
     procedure HandleRedirect(Sender: TObject; const ASrc: string;
       var ADest: string);
   protected
@@ -339,6 +345,7 @@ type
     function AllowHeader(var AHeader: string): Boolean; override;
   public
     CookieJar: PCookieJar;
+    procedure PrepareDigestRetry(const URL: string); override;
   end;
 
 procedure ApplySetCookieHeaders(var Cookies: TCookieJar; Headers: TStrings;
@@ -404,6 +411,15 @@ begin
   Result := (Expected >= 0) and (Expected = Written);
 end;
 
+{ Keep only origin fields. A full URL may contain sensitive query data. }
+function OriginOf(const URI: TURI): TURI;
+begin
+  Result := Default(TURI);
+  Result.Protocol := URI.Protocol;
+  Result.Host := URI.Host;
+  Result.Port := URI.Port;
+end;
+
 procedure TSessionHTTPClient.DoKeepConnectionRequest(const AURI: TURI;
   const AMethod: string; AStream: TStream; const AAllowedResponseCodes: array of Integer;
   AHeadersOnly, AIsHttps: Boolean);
@@ -421,9 +437,7 @@ begin
       ConnectToServer(Proxy.Host, Proxy.Port, AIsHttps)
     else
       ConnectToServer(AURI.Host, AURI.Port, AIsHttps);
-    FOrigin.Protocol := AURI.Protocol;
-    FOrigin.Host := AURI.Host;
-    FOrigin.Port := AURI.Port;
+    FOrigin := OriginOf(AURI);
   end;
   Reusable := False;
   try
@@ -451,20 +465,30 @@ end;
 
 procedure TSessionHTTPClient.HandleRedirect(Sender: TObject;
   const ASrc: string; var ADest: string);
+begin
+  DropAuthOnHostChange(Self, ASrc, ADest);
+  UpdateCookies(ASrc, ADest);
+end;
+
+procedure TSessionHTTPClient.PrepareDigestRetry(const URL: string);
+begin
+  UpdateCookies(URL, URL);
+end;
+
+procedure TSessionHTTPClient.UpdateCookies(const Source, Dest: string);
 var
   CookieStr: string;
   Idx: Integer;
 begin
-  ApplySetCookieHeaders(CookieJar^, ResponseHeaders, ASrc);
-  DropAuthOnHostChange(Self, ASrc, ADest);
-  // FPC would resend only the redirect response's cookies; send ours instead.
+  ApplySetCookieHeaders(CookieJar^, ResponseHeaders, Source);
+  // FPC would resend only the last response's cookies; send ours instead.
   Cookies.Clear;
 
   Idx := RequestHeaders.IndexOfName('Cookie');
   if Idx >= 0 then
     RequestHeaders.Delete(Idx);
 
-  CookieStr := CookieJar^.HeaderFor(ADest, SameHTTPOrigin(FInitialURL, ADest));
+  CookieStr := CookieJar^.HeaderFor(Dest, SameHTTPOrigin(FInitialURL, Dest));
   if CookieStr <> '' then
     AddHeader('Cookie', CookieStr);
 end;
@@ -608,6 +632,9 @@ begin
   Dest.FPoolSize := Source.FPoolSize;
   // Copy simple fields
   Dest.FBaseURL := Source.FBaseURL;
+  Dest.FDigest := Source.FDigest;
+  Dest.FDigest.ForgetChallenge;
+  Dest.FDigestOrigin := Source.FDigestOrigin;
   Dest.FCABundle := Source.FCABundle;
   Dest.FUserAgent := Source.FUserAgent;
   Dest.FTimeout := Source.FTimeout;
@@ -692,6 +719,8 @@ begin
   // Release request state and the borrowed jar before storing the socket.
   C.FInitialURL := '';
   C.CookieJar := nil;
+  C.Digest := nil;
+  C.RequestDigest := Default(TDigestAuth);
   C.RequestHeaders.Clear;
   C.ResponseHeaders.Clear;
   C.Cookies.Clear;
@@ -1023,7 +1052,7 @@ var
   Client: TSessionHTTPClient;
   FullURL: string;
   Generation: QWord;
-  I: Integer;
+  URI: TURI;
 begin
   FullURL := AppendQueryParams(GetFullURL(URL), Params);
   Generation := FPoolGeneration;
@@ -1037,8 +1066,13 @@ begin
     SetupRequest(Client, FullURL);
     if ContentType <> '' then
       Client.AddHeader('Content-Type', ContentType);
-    for I := 0 to High(Headers) do
-      Client.AddHeader(Headers[I].Key, Headers[I].Value);
+    if FDigest.Enabled then
+    begin
+      URI := ParseURI(FullURL, False);
+      if FDigestOrigin.Host = '' then FDigestOrigin := OriginOf(URI);
+      if SameHTTPOrigin(FDigestOrigin, URI) then Client.Digest := @FDigest;
+    end;
+    ApplyRequestHeaders(Client, Headers, True);
     Client.KeepConnection := (FPoolSize > 0) and not RequestsClose(Client.RequestHeaders);
     Client.CookieJar := @FCookies;
     if Assigned(Target) then
@@ -1554,6 +1588,7 @@ end;
 
 procedure THttpSession.SetHeader(const Name, Value: string);
 begin
+  if FDigest.Enabled and SameText(Name, 'Authorization') then SetDigestAuth('', '');
   FHeaders.SetItem(Name, Value);
 end;
 
@@ -1565,6 +1600,8 @@ end;
 procedure THttpSession.SetBaseURL(const URL: string);
 begin
   FBaseURL := URL;
+  if FDigest.Enabled and (FDigestOrigin.Host = '') and (URL <> '') then
+    FDigestOrigin := OriginOf(ParseURI(URL, False));
 end;
 
 procedure THttpSession.SetUserAgent(const UserAgent: string);
@@ -1606,6 +1643,20 @@ begin
   SetHeader('Authorization', KVBasic(UserName, Password).Value);
 end;
 
+procedure THttpSession.SetDigestAuth(const UserName, Password: string);
+begin
+  if UserName <> '' then ValidateDigestUser(UserName);
+  FHeaders.Remove('Authorization');
+  FDigestOrigin := Default(TURI);
+  if UserName = '' then
+  begin
+    FDigest := Default(TDigestAuth);
+    Exit;
+  end;
+  FDigest.Init(UserName, Password);
+  if FBaseURL <> '' then FDigestOrigin := OriginOf(ParseURI(FBaseURL, False));
+end;
+
 procedure THttpSession.SetBearerToken(const Token: string);
 begin
   SetHeader('Authorization', KVBearer(Token).Value);
@@ -1644,6 +1695,8 @@ end;
 procedure THttpSession.ClearHeaders;
 begin
   FHeaders.Clear;
+  FDigest := Default(TDigestAuth);
+  FDigestOrigin := Default(TURI);
   FHeaders.SetItem('Accept', 'application/json');
   // Do NOT set Content-Type here; set per-request
 end;

@@ -52,13 +52,34 @@ encrypted. A proxy refusal ends the request. A successful CONNECT
 is separate from the destination's HTTP response and redirect history.
 Try the [loopback example](Request.md#try-a-tunnel-locally).
 
+## Digest authentication
+
+The first [Digest request](Request.md#digest-authentication) learns the
+server's challenge. A session can then skip that round trip.
+
+```text
+Session                                             Server
+   │──── GET /profile ─────────────────────────────────►│
+   │◄─── 401  Digest challenge (realm, nonce) ──────────│
+   │──── GET /profile   Digest, nc=00000001 ───────────►│
+   │◄─── 200  profile ──────────────────────────────────│
+   │──── GET /messages  Digest, nc=00000002 ───────────►│
+   │◄─── 200  messages ─────────────────────────────────│
+```
+
+Only the final response reaches your code. The challenge stays with the
+session, so replacing a pooled connection keeps the count. Each request
+uses its own method and path, including query parameters. A new nonce
+resets the count.
+
 ## Retries
 
 ![Retry timeline: 503, wait 250 ms, network error, wait 500 ms, then 200 OK](assets/retry-timeline.svg)
 
 - GET, HEAD, PUT and DELETE are idempotent by HTTP convention. Disable
   retries if your service gives a repeated call additional side effects.
-  POST and PATCH are never retried.
+  POST and PATCH skip transport retries. Redirects and Digest challenges
+  can still require sending the body again.
 - Retried: network errors, `429 Too Many Requests`, `503 Service
   Unavailable`. Not retried: timeouts, certificate failures, decoding errors and other statuses.
 - Waits double each time: 250 ms, then 500 ms by default.

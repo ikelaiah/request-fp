@@ -4,6 +4,7 @@
 import argparse
 import gzip
 import hashlib
+import hmac
 import itertools
 import json
 import sys
@@ -15,6 +16,7 @@ from email.parser import BytesParser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import parse_http_list, parse_keqv_list
 
 
 def single_values(values):
@@ -302,12 +304,93 @@ class RequestHandler(BaseHTTPRequestHandler):
         valid = self.path == self.headers.get("Host") == "example.invalid:443"
         self.send_bytes(403 if valid else 400, b"", "text/plain")
 
+    def send_digest(self):
+        """Verify the actual request target and method independently of the client."""
+        body = self.read_body()
+        args = single_values(parse_qs(urlsplit(self.path).query))
+        mode = args.get("mode")
+        algorithm = args.get("algorithm", "SHA-256")
+        if algorithm not in ("MD5", "MD5-sess", "SHA-256", "SHA-256-sess",
+                             "SHA-512-256", "SHA-512-256-sess", "unknown"):
+            self.send_error(400)
+            return
+        realm = 'fixture, "private"'
+        nonce = "initial"
+        auth = self.headers.get("Authorization", "")
+        if auth and not auth.startswith("Digest "):
+            self.send_bytes(400, b"unexpected authorization", "text/plain")
+            return
+        fields = parse_keqv_list(parse_http_list(auth[7:]))
+        if mode == "stale" and fields:
+            nonce = "fresh"
+        if mode == "rotating" and fields:
+            nonce = {"initial": "fresh", "fresh": "another"}.get(fields.get("nonce"))
+            if not nonce:
+                self.send_error(400, "too many attempts")
+                return
+        if fields and fields.get("nonce") == nonce:
+            if mode == "cookies" and "challenge=yes" not in self.headers.get("Cookie", ""):
+                self.send_error(400, "missing challenge cookie")
+                return
+            name = algorithm.lower().split("-sess")[0].replace("-", "")
+            if name == "sha512256":
+                name = "sha512_256"
+
+            def digest(text):
+                return hashlib.new(name, text.encode()).hexdigest()
+
+            cnonce = fields.get("cnonce", "")
+            nc = fields.get("nc", "")
+            ha1 = digest(f"alice:{realm}:test-password")
+            if algorithm.lower().endswith("-sess"):
+                ha1 = digest(f"{ha1}:{nonce}:{cnonce}")
+            ha2 = digest(f"{self.command}:{self.path}")
+            middle = nonce if mode == "legacy" else f"{nonce}:{nc}:{cnonce}:auth"
+            expected = digest(f"{ha1}:{middle}:{ha2}")
+            if (fields.get("username") == "alice" and fields.get("realm") == realm
+                    and fields.get("uri") == self.path and fields.get("opaque") == "a,b"
+                    and fields.get("algorithm", "MD5").lower() == algorithm.lower()
+                    and (mode == "legacy" or (cnonce and fields.get("qop") == "auth"))
+                    and hmac.compare_digest(fields.get("response", ""), expected)):
+                if mode == "redirect":
+                    self.send_redirect("/digest-auth")
+                else:
+                    self.send_bytes(200, nc.encode() + b":" + body, "text/plain")
+                return
+
+        challenge = f'DiGeSt realm="fixture, \\"private\\"", nonce="{nonce}", opaque="a,b"'
+        if mode != "legacy":
+            qop = "auth-int" if mode == "unsupported" else "auth-int, AUTH"
+            challenge += f', algorithm={algorithm}, qop="{qop}"'
+        if mode == "malformed":
+            challenge = 'Digest realm="incomplete", nonce="unterminated'
+        elif mode == "duplicate":
+            challenge += ', nonce="other"'
+        elif mode == "userhash":
+            challenge += ', userhash=true'
+        if nonce != "initial":
+            challenge += ", stale=true"
+        self.send_response(401)
+        if mode == "multiple":
+            self.send_header("WWW-Authenticate", 'Digest realm="old", nonce="md5"')
+        self.send_header("WWW-Authenticate", 'Basic realm="other", ' + challenge)
+        if mode == "multiple":
+            self.send_header("WWW-Authenticate", 'Digest realm="old", nonce="last"')
+        self.send_header("Set-Cookie", "challenge=yes; Path=/")
+        self.send_header("X-Digest-Sent", "yes" if fields else "no")
+        self.send_header("X-Challenge", nonce)
+        self.send_header("Content-Length", "6")
+        self.end_headers()
+        self.wfile.write(b"denied")
+
     def do_GET(self):
         path = urlsplit(self.path).path
 
         if (self.send_status(path) or self.send_redirect_route(path)
                 or self.send_cookie_routes(path) or self.send_flaky(path)):
             pass
+        elif path == "/digest-auth":
+            self.send_digest()
         elif path in ("/gzip", "/deflate"):
             self.send_encoded(path)
         elif path == "/latin1":
@@ -514,6 +597,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if self.send_redirect_route(path) or self.send_flaky(path):
             pass
+        elif path == "/digest-auth":
+            self.send_digest()
         elif path == "/upload-summary":
             self.send_upload_summary()
         elif not self.send_status(path):

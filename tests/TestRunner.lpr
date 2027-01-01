@@ -10,6 +10,7 @@ uses
   , consoletestrunner
   , Request.Test
   , Request.Compression.Test
+  , Request.Digest.Test
   , Request.Encoding.Test
   , Request.Redirect.Test
   , Request.Streaming.Test

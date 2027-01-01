@@ -64,6 +64,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Check or override the charset | `r.encoding = 'windows-1252'` | `R.Encoding := 'windows-1252'` |
 | Require success | [`r.raise_for_status()`](https://requests.readthedocs.io/en/latest/api/#requests.Response.raise_for_status) for 4xx/5xx | `R.RaiseForStatus` for any non-2xx |
 | Verify HTTPS | Enabled by default | Enabled by default |
+| [Digest authentication](docs/Request.md#digest-authentication) | [`auth=requests.auth.HTTPDigestAuth(user, password)`](https://requests.readthedocs.io/en/latest/user/authentication/#digest-authentication) | `Http.Get(URL, [KVDigest(User, Password)])` |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
 | Route HTTPS through an HTTP proxy | `proxies={'https': 'http://proxy.local:3128'}` | `Session.SetProxy('proxy.local', 3128)` |
@@ -103,6 +104,24 @@ Response := Http.Get('https://api.example.com/search',
 
 The second array is headers and the third is query parameters.
 `TKeyValue.Create(...)` remains available for existing code.
+
+### Digest authentication
+
+For a single call, pass `KVDigest` in the headers. For several calls to
+one service, a session can reuse the server's challenge.
+
+```pascal
+Response := Http.Get(URL, [KVDigest(UserName, Password)]);
+
+Session.SetBaseURL('https://api.example.com');
+Session.SetDigestAuth(UserName, Password);
+Response := Session.Get('/profile');
+Response.RaiseForStatus;
+```
+
+Use HTTPS. Digest leaves request and response bodies unencrypted on plain
+HTTP. [Try Digest locally](docs/Request.md#digest-authentication) or read
+about [session credentials](docs/Request.Session.md#digest-authentication).
 
 ### Redirects
 
@@ -355,7 +374,8 @@ complete API.
 ## Installation
 
 1. Clone this repository or copy `Request.pas`, `Request.TLS.pas`,
-   `Request.Proxy.pas`, `Request.Compression.pas` and `Request.Encoding.pas` from `src`.
+   `Request.Proxy.pas`, `Request.Digest.pas`, `Request.Compression.pas` and
+   `Request.Encoding.pas` from `src`.
    Add `Request.Session.pas` for sessions.
 2. Add the `src` directory to the project's unit search path.
 3. Add `Request` to your `uses` clause.
@@ -364,14 +384,14 @@ Requirements:
 
 - Free Pascal 3.2.2+ or Lazarus 4.8+ with the FPC PasZLib units
 - Windows, Linux, or macOS
-- OpenSSL libraries for HTTPS
+- OpenSSL libraries for HTTPS or Digest authentication
 
 On Linux, install the OpenSSL 3 runtime and `ca-certificates`. On macOS, install
 OpenSSL 3 with Homebrew (`brew install openssl@3`) or MacPorts. On Windows,
 the OpenSSL DLL architecture must match the executable architecture.
 Request-FP automatically handles FPC 3.2.2's OpenSSL 3 DLL-name issue
 and retains its OpenSSL 1.1 fallback; applications do not need to patch FPC.
-OpenSSL loads on the first HTTPS request, so HTTP-only programs do not need it.
+OpenSSL loads on the first HTTPS request or Digest challenge that needs a response.
 If HTTPS setup fails, run `examples/ssl_debug` and follow the
 [SSL/HTTPS guide](docs/SSL-HTTPS-GUIDE.md).
 
@@ -387,6 +407,7 @@ Http.PostJSON(URL, JSON)
 Http.PutJSON(URL, JSON)
 Http.PatchJSON(URL, JSON)
 Http.Get(URL, [KVBearer(Token)])
+Http.Get(URL, [KVDigest(User, Password)])
 Http.Put(URL, Body)
 Http.Patch(URL, Body)
 Http.Delete(URL)

@@ -49,4 +49,4 @@ HTTPS calls automatically check the certificate chain and hostname using
 
 - Free Pascal 3.2.2+ or Lazarus 4.8+
 - Windows, Linux, or macOS
-- OpenSSL 3 (or 1.1) for HTTPS only
+- OpenSSL 3 (or 1.1) for HTTPS or [Digest authentication](Request.md#digest-authentication)
