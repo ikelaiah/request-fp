@@ -1,11 +1,7 @@
 # Session API guide
 
-`Request.Session` provides a stateful HTTP client for calls that share a base
-URL, headers or cookies. It reuses a client object. It does not enable
-connection pooling or guarantee reuse of a TCP connection.
-
-Use the stateless `Http` API for one-off calls. Use `THttpSession` for a login
-flow or a group of calls to the same service.
+Use `THttpSession` for a sequence of requests that share connections, a
+base URL, headers or cookies. For a single request, use [Http](Request.md).
 
 ## Quick start
 
@@ -17,7 +13,7 @@ var
   Response: TResponse;
 begin
   Session.SetBaseURL('https://api.example.com');
-  Session.SetHeader('Authorization', 'Bearer ' + Token);
+  Session.SetBearerToken(GetEnvironmentVariable('API_TOKEN'));
 
   Response := Session.Get('/profile');
   Response.RaiseForStatus;
@@ -31,6 +27,94 @@ automatically, so there is no required constructor, `Init`, `Free`, or
 
 `Session.Init` is retained for compatibility and now means “reset this session
 to its defaults.” It is optional for a newly declared session.
+
+## Connection pooling
+
+Keep the same session for a series of calls. After a complete response the
+session can reuse the HTTP/1.1 connection, including its verified TLS channel.
+You can still read the previous `TResponse` while making the next call.
+Request-FP has already read the body into memory or your destination stream.
+
+An **origin** is the scheme, host and effective port. For example,
+`https://api.example.com/users` and `https://api.example.com:443/orders`
+share an origin. Changing the port to `8443` requires a separate connection.
+
+| Operation | Effect |
+| --- | --- |
+| Default | Keep one idle connection per origin, up to 10 origins. Evict the least recently used first. |
+| `Session.SetPoolSize(2)` | Keep up to two idle connections. A smaller limit takes effect immediately. |
+| `Session.SetPoolSize(0)` | Close the pool and use a fresh connection per request. Pass a positive limit to enable reuse again. |
+| `Session.Close` | Release sockets now. Keep the base URL, headers, cookies, pool limit and other settings. The next call reconnects. |
+| `Session.Init` | Close connections, clear session state and restore defaults. |
+
+Negative limits raise `ERequestError`. You can call `Close` more than once.
+If you call it from a progress callback, the active transfer finishes and
+its connection is discarded.
+
+Use **one session per thread**. The pool serves sequential requests.
+Assigning a session to another variable copies the settings and cookies
+into an independent session with an empty pool. Pass the record by `var`
+to helpers that should keep using the same pool.
+
+### See reuse locally
+
+Start the [local server](getting-started.md#1-start-the-local-server) with
+`python tests/http_fixture.py`. Save this as `pool_demo.pas` and compile
+with `fpc -Fusrc pool_demo.pas`.
+
+```pascal
+program pool_demo;
+
+{$mode objfpc}{$H+}
+
+uses Request, Request.Session;
+
+var
+  Session: THttpSession;
+
+procedure ShowConnection(const Path: string);
+var
+  R: TResponse;
+begin
+  R := Session.Get(Path);
+  R.RaiseForStatus;
+  WriteLn(Path:10, '   HTTP ', R.StatusCode, '   ', R.HeaderValue('X-Fixture-Connection'));
+end;
+
+begin
+  Session.SetBaseURL('http://127.0.0.1:18080');
+  ShowConnection('/health');
+  ShowConnection('/get');
+  Session.Close;
+  ShowConnection('/health');
+end.
+```
+
+```text
+   /health   HTTP 200   18080-1
+      /get   HTTP 200   18080-1
+   /health   HTTP 200   18080-2
+```
+
+The fixture assigns an ID to each accepted socket. The first two IDs match.
+After `Close`, the next request gets a new ID. The numbers depend on earlier
+connections to the fixture. Ordinary servers need no special headers.
+
+### When a new connection is needed
+
+- Request-FP checks idle sockets before sending. A server can still close a
+  connection at any time. The usual [retry policy](#retries) applies.
+- A `Connection: close` request or response, a failed transfer or an
+  incomplete body retires the socket. HTTP/1.0, close-delimited and chunked
+  responses also use a fresh connection on the next call. FPC can leave
+  chunk trailers unread.
+- Redirects check the destination at every hop. Only the final connection
+  can return to the pool, under its own origin.
+- Calling `SetCABundle` or `SetProxy` closes idle connections. If you replace
+  a PEM file in place, call `Close` to force a new handshake.
+
+See [session connection lifetime](TECHNICAL-DETAILS.md#session-connection-lifetime)
+for the implementation and retry rules.
 
 ## Base URLs
 
@@ -200,7 +284,7 @@ The default timeout is 30 seconds. Values are milliseconds:
 Session.SetTimeout(10000);
 ```
 
-The new timeout applies to the current connection and later calls. A request
+The new timeout applies on the next call, including a reused connection. A request
 that exceeds it raises `ETimeoutError`. The connect timeout is separate:
 
 ```pascal
@@ -296,7 +380,9 @@ example `Get` on 201 or 404) and `Post` could raise FPC exception types.
 
 ```pascal
 THttpSession = record
-  // Optional reset
+  // Connection management and reset
+  procedure Close;
+  procedure SetPoolSize(MaxIdle: Integer);
   procedure Init;
 
   // Requests

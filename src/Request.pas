@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, fphttpclient, opensslsockets, openssl,
   HTTPDefs, sockets, fpjson, jsonparser, jsonscanner,
-  httpprotocol
+  httpprotocol, URIParser
   {$IFDEF UNIX}, BaseUnix{$ENDIF}
   {$IFDEF WINDOWS}, Windows{$ENDIF};
 
@@ -570,7 +570,8 @@ function ExecuteRequest(Client: TFPHTTPClient; const Method, URL: string;
   "Wednesday, 21-Oct-15 07:28:00 GMT" into a UTC TDateTime. }
 function TryParseHTTPDate(const S: string; out Value: TDateTime): Boolean;
 { Compares scheme, host and effective port of two absolute HTTP(S) URLs. }
-function SameHTTPOrigin(const Source, Dest: string): Boolean;
+function SameHTTPOrigin(const Source, Dest: string): Boolean; overload;
+function SameHTTPOrigin(const A, B: TURI): Boolean; overload;
 { Remove explicit Authorization and Cookie headers on a change of origin.
   Reject HTTPS downgrades before FPC can resend any request data. }
 procedure DropAuthOnHostChange(Client: TFPHTTPClient; const Source,
@@ -598,7 +599,7 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, URIParser, Request.TLS;
+  ssockets, DateUtils, base64, Request.TLS;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -1136,11 +1137,12 @@ begin
 end;
 
 function SameHTTPOrigin(const Source, Dest: string): Boolean;
-var
-  A, B: TURI;
 begin
-  A := ParseURI(Source);
-  B := ParseURI(Dest);
+  Result := SameHTTPOrigin(ParseURI(Source, False), ParseURI(Dest, False));
+end;
+
+function SameHTTPOrigin(const A, B: TURI): Boolean;
+begin
   Result := (A.Host <> '') and SameText(A.Host, B.Host) and
     SameText(A.Protocol, B.Protocol) and (EffectivePort(A) = EffectivePort(B));
 end;

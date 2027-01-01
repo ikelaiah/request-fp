@@ -169,7 +169,8 @@ begin
   // Optional private CA instead of the system roots
   Session.SetCABundle('company-roots.pem');
   Session.SetCABundle('');  // restore system trust
-  Session.SetProxy('proxy.local', 3128); // http:// only
+  // Session.SetProxy('proxy.local', 3128); // http:// only
+  Session.SetPoolSize(4); // optional, default 10 idle origins, 0 disables reuse
 
   Response := Session.Get('/profile');
   Response := Session.Get('/report', [KV('Accept', 'text/csv')]);
@@ -180,6 +181,7 @@ begin
   Result := Session.TryGetWithParams('/search', [KV('q', 'fp')]);
   Result := Session.TryGet('/health');
 
+  Session.Close; // release sockets, keep settings and cookies
   Session.ClearCookies;
   Session.ClearHeaders;
   Session.Init; // optional: reset the whole session

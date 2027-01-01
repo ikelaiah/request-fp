@@ -119,9 +119,10 @@ Ada
 2
 ```
 
-Both calls use the same base URL and `Accept` header. Only the GET sends
-`X-View`. The second assignment releases the first response's JSON tree.
-Copy any values you need before reassigning `Response`.
+Both calls use the same base URL and `Accept` header. The local server
+lets them [share a connection](Request.Session.md#see-reuse-locally).
+Only the GET sends `X-View`. The second assignment releases the first
+response's JSON tree. Copy any values you need before reassigning `Response`.
 
 ## Using your own service
 

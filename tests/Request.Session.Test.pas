@@ -27,6 +27,7 @@ type
   TRequestSessionTests = class(TTestCase)
   private
     FSession: THttpSession;
+    procedure CloseOnProgress(Received, Total: Int64);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -72,6 +73,15 @@ type
     procedure Test44_Session_CookieScopeOverHTTP;
     procedure Test45_GetHeadersAndParams;
     procedure Test46_RetryAfterRedirect;
+    procedure Test47_ReuseConnection;
+    procedure Test48_SeparateOriginsAndCopies;
+    procedure Test49_DiscardClosedConnections;
+    procedure Test50_NoImplicitReplay;
+    procedure Test51_PoolControls;
+    procedure Test52_PoolEviction;
+    procedure Test53_PoolRedirectsAndFraming;
+    procedure Test54_PoolProxy;
+    procedure Test55_CloseInProgress;
   end;
 
 implementation
@@ -1263,6 +1273,190 @@ begin
     Response.JSON.FindPath('headers.Cookie') = nil);
   AssertEquals('The retry uses the original credentials', 'Bearer original',
     Response.JSON.GetPath('headers.Authorization').AsString);
+end;
+
+function ConnectionID(const Response: TResponse): string;
+begin
+  Result := Response.HeaderValue('X-Fixture-Connection');
+  if Result = '' then
+    raise Exception.Create('Expected a connection ID from the local fixture');
+end;
+
+procedure TRequestSessionTests.Test47_ReuseConnection;
+var
+  ID: string;
+  Target: TMemoryStream;
+begin
+  ID := ConnectionID(FSession.Get('/get'));
+  AssertEquals(ID, ConnectionID(FSession.Post('/post', 'body')));
+  AssertEquals(ID, ConnectionID(FSession.Head('/get')));
+  AssertEquals(ID, ConnectionID(FSession.Get('/status/404')));
+  Target := TMemoryStream.Create;
+  try
+    AssertEquals(ID, ConnectionID(FSession.GetToStream('/bytes/33000', Target)));
+    AssertEquals(33000, Target.Size);
+  finally
+    Target.Free;
+  end;
+  AssertEquals(ID, ConnectionID(FSession.Get('/health')));
+  AssertTrue('One-off calls are independent', ID <> ConnectionID(Http.Get(TestURL('/get'))));
+end;
+
+procedure TRequestSessionTests.Test48_SeparateOriginsAndCopies;
+var
+  ID, OtherID, OtherURL: string;
+  Other: THttpSession;
+begin
+  if Pos('127.0.0.1', TestBaseURL) = 0 then
+    Exit;
+  OtherURL := StringReplace(TestURL('/health'), '127.0.0.1', 'localhost', []);
+  ID := ConnectionID(FSession.Get('/get'));
+  OtherID := ConnectionID(FSession.Get(OtherURL));
+  AssertTrue('Distinct hosts use separate sockets', ID <> OtherID);
+  AssertEquals(ID, ConnectionID(FSession.Get('/health')));
+  AssertEquals(OtherID, ConnectionID(FSession.Get(OtherURL)));
+  Other := FSession;
+  AssertTrue('Copies start with an empty pool', ID <> ConnectionID(Other.Get('/get')));
+  Other.Init;
+  AssertEquals(ID, ConnectionID(FSession.Get('/get')));
+  FSession.Init;
+  AssertTrue('Reset closes all sockets', ID <> ConnectionID(FSession.Get(TestURL('/get'))));
+end;
+
+procedure TRequestSessionTests.Test49_DiscardClosedConnections;
+var
+  ID: string;
+begin
+  ID := ConnectionID(FSession.Get('/close'));
+  AssertTrue(ID <> ConnectionID(FSession.Get('/get')));
+  ID := ConnectionID(FSession.Get('/get', [KV('Connection', 'close')]));
+  AssertTrue(ID <> ConnectionID(FSession.Get('/get')));
+  ID := ConnectionID(FSession.Get('/silent-close'));
+  Sleep(50); // Let the peer's FIN arrive. Automatic retries are disabled.
+  AssertTrue(ID <> ConnectionID(FSession.Get('/get')));
+  AssertFalse(FSession.TryGet('/truncated-bytes/100').Success);
+  AssertEquals('ok', FSession.Get('/health').Text);
+end;
+
+procedure TRequestSessionTests.Test50_NoImplicitReplay;
+var
+  Key: string;
+  Attempt: TRequestResult;
+begin
+  Key := 'pool-' + IntToStr(GetTickCount64);
+  FSession.Get('/health');
+  Attempt := FSession.TryPost('/flaky?mode=drop&fail=1&key=' + Key, 'once');
+  AssertFalse('A lost response must not replay POST', Attempt.Success);
+  AssertEquals(1, FSession.Get('/flaky-count?key=' + Key).JSON.GetPath('count').AsInteger);
+  Attempt := FSession.TryGet('/flaky?mode=drop&fail=1&key=' + Key + '-get');
+  AssertFalse('SetRetry(0, 0) prevents implicit retries', Attempt.Success);
+  FSession.SetRetry(1, 0);
+  AssertEquals(2, FSession.Get('/flaky?mode=drop&fail=1&key=' + Key +
+    '-retry').JSON.GetPath('attempt').AsInteger);
+end;
+
+procedure TRequestSessionTests.Test51_PoolControls;
+var
+  ID: string;
+  R: TResponse;
+  Other: THttpSession;
+begin
+  FSession.SetCookie('sid', 'kept');
+  ID := ConnectionID(FSession.Get('/get'));
+  FSession.Close;
+  FSession.Close;
+  R := FSession.Get('/get');
+  AssertTrue('Close retires the socket', ID <> ConnectionID(R));
+  AssertEquals('sid=kept', R.JSON.GetPath('headers.Cookie').AsString);
+  AssertEquals('test-value', R.JSON.GetPath('headers.X-Test-Header').AsString);
+
+  FSession.SetPoolSize(0);
+  Other := FSession;
+  ID := ConnectionID(Other.Get('/get'));
+  AssertTrue('A copy inherits the limit', ID <> ConnectionID(Other.Get('/get')));
+  ID := ConnectionID(FSession.Get('/get'));
+  AssertTrue('Zero disables pooling', ID <> ConnectionID(FSession.Get('/get')));
+  FSession.SetPoolSize(1);
+  ID := ConnectionID(FSession.Get('/get'));
+  AssertEquals(ID, ConnectionID(FSession.Get('/get')));
+  try
+    FSession.SetPoolSize(-1);
+    Fail('A negative pool size must fail');
+  except
+    on E: ERequestError do
+      AssertEquals(ID, ConnectionID(FSession.Get('/get')));
+  end;
+end;
+
+procedure TRequestSessionTests.Test52_PoolEviction;
+var
+  ID, OtherID, OtherURL: string;
+begin
+  if Pos('127.0.0.1', TestBaseURL) = 0 then
+    Exit;
+  OtherURL := StringReplace(TestURL('/get'), '127.0.0.1', 'localhost', []);
+  ID := ConnectionID(FSession.Get('/get'));
+  OtherID := ConnectionID(FSession.Get(OtherURL));
+  AssertEquals(ID, ConnectionID(FSession.Get('/health')));
+  FSession.SetPoolSize(1);
+  AssertEquals('Shrink keeps most recent origin', ID, ConnectionID(FSession.Get('/get')));
+  AssertTrue(OtherID <> ConnectionID(FSession.Get(OtherURL)));
+  AssertTrue('Capacity evicts least recent origin', ID <> ConnectionID(FSession.Get('/get')));
+end;
+
+procedure TRequestSessionTests.Test53_PoolRedirectsAndFraming;
+var
+  ID, OtherURL: string;
+begin
+  ID := ConnectionID(FSession.Get('/get'));
+  AssertEquals(ID, ConnectionID(FSession.Get('/redirect-to?url=/health')));
+  AssertEquals(ID, ConnectionID(FSession.Get('/stream-bytes/128')));
+  AssertTrue('Do not reuse after unread chunk trailers', ID <> ConnectionID(FSession.Get('/get')));
+  if Pos('127.0.0.1', TestBaseURL) = 0 then
+    Exit;
+  OtherURL := StringReplace(TestURL('/health'), '127.0.0.1', 'localhost', []);
+  ID := ConnectionID(FSession.GetWithParams('/redirect-to', [KV('url', OtherURL)]));
+  AssertEquals('Return socket under final origin', ID, ConnectionID(FSession.Get(OtherURL)));
+  AssertTrue('Original origin needs another connection', ID <> ConnectionID(FSession.Get('/get')));
+end;
+
+procedure TRequestSessionTests.Test54_PoolProxy;
+const
+  Target = 'http://example.invalid/proxy-echo';
+var
+  Host, ID, DirectID: string;
+  Port: Integer;
+begin
+  if not LocalFixtureHostPort(Host, Port) then
+    Exit;
+  DirectID := ConnectionID(FSession.Get('/get'));
+  FSession.SetProxy(Host, Port);
+  ID := ConnectionID(FSession.Get(Target));
+  AssertEquals('Same destination and proxy', ID, ConnectionID(FSession.Get(Target)));
+  FSession.SetProxy(Host, Port, 'test', 'changed');
+  AssertTrue('Changed proxy credentials', ID <> ConnectionID(FSession.Get(Target)));
+  FSession.SetProxy('', 0);
+  AssertTrue('Proxy changes flush direct sockets', DirectID <> ConnectionID(FSession.Get('/get')));
+end;
+
+procedure TRequestSessionTests.CloseOnProgress(Received, Total: Int64);
+begin
+  FSession.Close;
+end;
+
+procedure TRequestSessionTests.Test55_CloseInProgress;
+var
+  Target: TMemoryStream;
+  ID: string;
+begin
+  Target := TMemoryStream.Create;
+  try
+    ID := ConnectionID(FSession.GetToStream('/bytes/33000', Target, @CloseOnProgress));
+    AssertEquals(33000, Target.Size);
+    AssertTrue('Retire the in-flight socket', ID <> ConnectionID(FSession.Get('/get')));
+  finally
+    Target.Free;
+  end;
 end;
 
 initialization

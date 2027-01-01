@@ -27,7 +27,7 @@
       {"title": "One line per request", "description": "Http.Get, PostJSON, Download: records clean themselves up, no Free needed."},
       {"title": "Resilient by default", "description": "Retry idempotent calls with backoff and handle timeouts by type."},
       {"title": "Big files, small memory", "description": "Stream downloads and uploads straight to and from disk, with progress."},
-      {"title": "Shared session settings", "description": "Set a base URL and default headers. The session tracks cookie scope and expiry."}
+      {"title": "Persistent sessions", "description": "Reuse HTTP and HTTPS connections with a shared base URL, headers and cookies."}
     ],
     "sections": {"release_context": false}
   }
