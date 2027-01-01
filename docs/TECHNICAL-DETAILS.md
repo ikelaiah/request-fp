@@ -31,7 +31,13 @@ already loaded by FPC.
 ## HTTP CONNECT
 
 `SendHop` selects the [proxy mode](Request.md#proxy) separately for each
-redirect and retry. For HTTPS, it temporarily disables FPC's forward-proxy
+redirect and retry. An explicit proxy wins. Otherwise, when `TrustEnv` is
+enabled, `Request.Proxy` checks the variable for the destination scheme
+and applies `NO_PROXY` before parsing credentials. A different proxy host,
+port or credentials invalidates the pooled connection, even if the origin
+is unchanged.
+
+For HTTPS, Request-FP temporarily disables FPC's forward-proxy
 formatting and routes the TCP connection to the configured proxy. This
 keeps the application's request target in origin form and prevents FPC
 from adding proxy credentials inside the tunnel.

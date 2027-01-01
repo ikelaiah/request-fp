@@ -68,6 +68,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
 | Route HTTPS through an HTTP proxy | `proxies={'https': 'http://proxy.local:3128'}` | `Session.SetProxy('proxy.local', 3128)` |
+| Ignore [proxy environment variables](docs/Request.md#proxy) | `session.trust_env = False` | `Session.SetTrustEnv(False)` |
 | Process binary chunks | `r.iter_content(8192)` | `Http.IterContent(URL, @ReadChunk, 8192)` |
 | Read a live feed | `r.iter_lines()` | `Http.IterLines(URL, @ReadLine)` |
 | Stream to disk | `stream=True` and `iter_content()` | `Http.Download(URL, FilePath)` |
@@ -223,6 +224,19 @@ path.
 
 ### Use an HTTP proxy
 
+`Http` and `THttpSession` read `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`
+automatically. For example, these settings route HTTPS through a proxy
+while keeping local calls direct.
+
+```sh
+export HTTPS_PROXY=http://proxy.local:3128
+export NO_PROXY=localhost,127.0.0.1,.internal.example
+```
+
+Use `Session.SetTrustEnv(False)` to ignore those variables for one session
+or `Http.SetTrustEnv(False)` for stateless calls. An explicit proxy takes
+priority over all three variables.
+
 ```pascal
 Session.SetProxy('proxy.local', 3128);
 Response := Session.Get('https://api.example.com/health');
@@ -232,8 +246,8 @@ Response.RaiseForStatus;
 The same setting forwards HTTP requests and opens a CONNECT tunnel for
 HTTPS. Request-FP verifies the destination certificate and hostname inside
 the tunnel. Use `Http.SetProxy` for stateless calls or `SetProxy('', 0)`
-to remove the proxy. See [proxy setup](docs/Request.md#proxy) for Basic
-authentication, troubleshooting and a local example.
+to clear the override. See [proxy setup](docs/Request.md#proxy) for
+PowerShell examples, bypass rules and authentication.
 
 ### Read a feed as it arrives
 

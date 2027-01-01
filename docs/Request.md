@@ -256,8 +256,60 @@ nonce count followed by the request body.
 
 ### Proxy
 
-Pass an HTTP proxy's hostname and port. One setting covers HTTP and HTTPS.
-Use a [session](Request.Session.md#proxy) to limit the setting to one client.
+`Http` and [`THttpSession`](Request.Session.md#proxy) read the process
+environment by default. Set the variables before launching your program.
+Existing calls such as `Http.Get(URL)` need no changes.
+
+| Variable | Applies to | Example |
+| --- | --- | --- |
+| `HTTP_PROXY` | HTTP destinations | `http://proxy.local:3128` |
+| `HTTPS_PROXY` | HTTPS destinations through CONNECT | `http://proxy.local:3128` |
+| `NO_PROXY` | Destinations that should connect directly | `localhost,127.0.0.1,.internal.example` |
+
+The variable name describes the **destination**. Both variables take
+an HTTP proxy. A missing variable means a direct connection for that
+scheme. Request-FP checks each redirect destination separately.
+
+**PowerShell**
+
+```powershell
+$env:HTTP_PROXY = 'http://proxy.local:3128'
+$env:HTTPS_PROXY = 'http://proxy.local:3128'
+$env:NO_PROXY = 'localhost,127.0.0.1,.internal.example'
+```
+
+**Linux and macOS**
+
+```sh
+export HTTP_PROXY=http://proxy.local:3128
+export HTTPS_PROXY=http://proxy.local:3128
+export NO_PROXY=localhost,127.0.0.1,.internal.example
+```
+
+Lowercase names work too. On Linux and macOS a lowercase value takes
+precedence, even when empty. Windows treats variable names as
+case-insensitive. As a [CGI precaution](https://docs.python.org/3/library/urllib.request.html#urllib.request.getproxies),
+Request-FP ignores uppercase `HTTP_PROXY` when `REQUEST_METHOD` is set.
+On Windows this also covers `http_proxy`.
+
+#### Bypass rules
+
+Separate `NO_PROXY` entries with commas. Spaces around entries are fine.
+Matching uses the URL host without resolving DNS.
+
+| Entry | Connects directly to |
+| --- | --- |
+| `example.org` or `.example.org` | `example.org` and its subdomains, excluding `notexample.org` |
+| `example.org:443` | The same hosts on port 443, including the default HTTPS port |
+| `127.0.0.1`, `::1` or `[::1]:8080` | A matching IP literal, optionally restricted by port |
+| `10.0.0.0/8` | IPv4 addresses in that network |
+| `*` | Every destination |
+
+#### Choose a proxy in code
+
+An explicit `SetProxy` applies to both schemes and overrides `NO_PROXY`
+as well as the proxy variables. Clearing it restores automatic lookup
+unless you disabled it.
 
 ```pascal
 Http.SetProxy('proxy.local', 3128);
@@ -269,10 +321,33 @@ finally
 end;
 ```
 
-Use a bare hostname or IPv4 address and a port from 1 to 65535. Invalid
-settings leave the previous configuration in place. The connection to the
-proxy uses plain HTTP. TLS connections to the proxy itself and SOCKS
-proxies are unsupported.
+For a direct connection, clear any explicit proxy and disable environment
+lookup. Use this when the process inherits settings you do not trust.
+
+```pascal
+Http.SetProxy('', 0);
+Http.SetTrustEnv(False);
+try
+  Response := Http.Get(URL);
+finally
+  Http.SetTrustEnv(True);
+end;
+```
+
+`Http.GetTrustEnv` returns the current setting. Sessions have their own
+[`TrustEnv` setting](Request.Session.md#proxy).
+
+Use a bare hostname or IPv4 address and a port from 1 to 65535 with
+`SetProxy`. Environment values accept `http://host:port` or `host:port`
+and default to port 80. For Basic authentication use
+`http://user:password@host:port` and percent-encode reserved characters
+in credentials. Keep secrets out of source control and shell history.
+
+The connection to the proxy uses plain HTTP. TLS connections to the proxy
+itself and SOCKS proxies are unsupported. An invalid selected environment
+value raises `EProxyError` without echoing the value or silently connecting
+directly. A bypassed destination ignores the proxy value. An invalid
+`SetProxy` call leaves the previous configuration in place.
 
 | Destination | What happens |
 | --- | --- |
@@ -299,6 +374,54 @@ returns `Success = False`, status zero and an error message. A CONNECT
 status of 407 means the proxy needs valid credentials. A 403 typically
 means the proxy policy blocked the destination or port. An HTTP 403 from
 the destination after CONNECT succeeds is a normal `TResponse`.
+
+#### Try environment settings locally
+
+Start `python tests/http_fixture.py` at the repository root. In a fresh
+terminal with no other proxy variables, save this as `env_demo.pas` and
+compile it with `fpc -Fusrc env_demo.pas`.
+
+```pascal
+program env_demo;
+
+{$mode objfpc}{$H+}
+
+uses Request;
+
+procedure ShowTarget(const URL: string);
+var
+  R: TResponse;
+begin
+  R := Http.Get(URL);
+  R.RaiseForStatus;
+  WriteLn(R.JSON.GetPath('target').AsString);
+end;
+
+begin
+  ShowTarget('http://example.invalid/proxy-echo');
+  ShowTarget('http://127.0.0.1:18080/proxy-echo');
+end.
+```
+
+Run in PowerShell or a Unix shell.
+
+```powershell
+$env:HTTP_PROXY = 'http://127.0.0.1:18080'
+$env:NO_PROXY = '127.0.0.1'
+.\env_demo.exe
+```
+
+```sh
+HTTP_PROXY=http://127.0.0.1:18080 NO_PROXY=127.0.0.1 ./env_demo
+```
+
+The fixture acts as both proxy and origin. It receives the full URL
+when forwarding the first request and only the path for the direct call.
+
+```text
+http://example.invalid/proxy-echo
+/proxy-echo
+```
 
 #### Try a tunnel locally
 

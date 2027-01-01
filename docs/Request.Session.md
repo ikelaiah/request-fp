@@ -394,14 +394,23 @@ resets it. See [private certificate authorities](SSL-HTTPS-GUIDE.md#private-cert
 
 ## Proxy
 
-The [proxy setting](Request.md#proxy) applies to every request from this
-session. It is independent of `Http.SetProxy`.
+Every session starts with `TrustEnv = True` and reads
+[`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`](Request.md#proxy).
+You can opt out for one session without changing other sessions or `Http`.
+
+```pascal
+Session.SetTrustEnv(False);
+Response := Session.Get('https://api.example.com/profile');
+```
+
+An explicit proxy takes priority even when `TrustEnv` is false or the
+destination matches `NO_PROXY`. It is independent of `Http.SetProxy`.
 
 ```pascal
 Session.SetProxy('proxy.local', 3128, ProxyUser, ProxyPassword);
 Response := Session.Get('https://api.example.com/profile');
 Response.RaiseForStatus;
-Session.SetProxy('', 0);  // remove
+Session.SetProxy('', 0);  // clear the explicit proxy
 ```
 
 HTTP requests use ordinary forwarding. For HTTPS, the session opens a
@@ -409,6 +418,11 @@ CONNECT tunnel and verifies the destination. Later requests to the same
 origin can reuse that tunnel. A different host or port needs its own
 tunnel, including during a redirect. Changing the proxy or its credentials
 closes idle connections. Omitting the credentials selects an anonymous proxy.
+
+Changing `Session.TrustEnv` closes idle connections. If an environment
+variable changes, the next request checks the route and discards a pooled
+socket when the proxy or credentials differ. A session copy keeps the
+setting. `Init` restores automatic lookup and clears the explicit proxy.
 
 ## Retries
 
@@ -528,6 +542,8 @@ THttpSession = record
   procedure SetRetry(MaxRetries, BaseDelayMS: Integer);
   procedure SetRedirects(AllowRedirects: Boolean; MaxRedirects: Integer = 16);
   procedure SetConnectTimeout(Timeout: Integer);
+  procedure SetTrustEnv(Enabled: Boolean);
+  property TrustEnv: Boolean read FTrustEnv write SetTrustEnv;
   procedure SetProxy(const Host: string; Port: Integer;
     const UserName: string = ''; const Password: string = '');
   procedure SetBasicAuth(const UserName, Password: string);

@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `Http` and `THttpSession` now read [proxy environment variables](docs/Request.md#proxy)
+  by default. Existing programs that inherit `HTTP_PROXY` or `HTTPS_PROXY`
+  may now use a proxy. Use `NO_PROXY` for exceptions or `SetTrustEnv(False)`
+  to opt out. An explicit `SetProxy` takes priority over all three variables.
 - [HTTP Digest authentication](docs/Request.md#digest-authentication) with
   `KVDigest` and `Session.SetDigestAuth`. Sessions reuse challenges for one
   origin. Include `Request.Digest.pas` when copying units manually.

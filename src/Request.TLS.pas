@@ -19,8 +19,11 @@ type
   public
     CABundle: string;
     Tunnel: TConnectTarget;
+    UseEnvironmentProxy: Boolean;
     RequestDigest: TDigestAuth;
     Digest: PDigestAuth; // Borrows either RequestDigest or the session's state.
+    procedure ConfigureProxy(const ExplicitProxy: TProxySettings; TrustEnv: Boolean);
+    procedure ApplyProxy(const Settings: TProxySettings);
     function RequestTarget(const URL: string): string;
     procedure PrepareDigestRetry(const URL: string); virtual;
   end;
@@ -298,6 +301,27 @@ begin
     if LoadDefaults(Context) <> 1 then
       raise ETLSVerificationError.Create('cannot load the system CA certificates');
   end;
+end;
+
+procedure TRequestHTTPClient.ConfigureProxy(const ExplicitProxy: TProxySettings;
+  TrustEnv: Boolean);
+begin
+  UseEnvironmentProxy := TrustEnv and (ExplicitProxy.Host = '');
+  if not UseEnvironmentProxy then ApplyProxy(ExplicitProxy);
+end;
+
+procedure TRequestHTTPClient.ApplyProxy(const Settings: TProxySettings);
+begin
+  if SameText(Proxy.Host, Settings.Host) and (Proxy.Port = Settings.Port) and
+     (Proxy.UserName = Settings.UserName) and (Proxy.Password = Settings.Password) then
+    Exit;
+  // A pooled socket may still be connected to the old proxy, or directly
+  // to the origin. A CONNECT tunnel also belongs to its original credentials.
+  if Connected then DisconnectFromServer;
+  Proxy.Host := Settings.Host;
+  Proxy.Port := Settings.Port;
+  Proxy.UserName := Settings.UserName;
+  Proxy.Password := Settings.Password;
 end;
 
 function TRequestHTTPClient.RequestTarget(const URL: string): string;

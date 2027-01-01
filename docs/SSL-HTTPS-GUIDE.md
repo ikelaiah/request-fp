@@ -33,8 +33,9 @@ HTTPS back to HTTP.
 
 ## HTTPS through an HTTP proxy
 
-[SetProxy](Request.md#proxy) asks the proxy to open a TCP tunnel to the
-destination. The TLS handshake inside that tunnel uses the hostname from
+With [`HTTPS_PROXY` or `SetProxy`](Request.md#proxy), Request-FP asks the
+HTTP proxy to open a TCP tunnel to the destination. The TLS handshake
+inside that tunnel uses the hostname from
 the requested URL. The usual system trust store or your configured PEM
 bundle applies. No extra CA is needed for a pass-through proxy.
 
