@@ -452,6 +452,93 @@ For UTF-16 and UTF-32 you can specify `LE` or `BE` explicitly. Without
 a byte-order mark or suffix, these two names select little-endian.
 Common aliases such as `utf8`, `latin1` and `cp1252` work too.
 
+### Streaming chunks and lines
+
+Use `IterContent` for binary data and `IterLines` for logs, event streams or
+line-delimited JSON. Both start a GET and call your function as data arrives.
+The call waits for each callback to return before reading more data. There
+is no worker thread or response handle to close.
+
+Start the [local server](getting-started.md#1-start-the-local-server).
+Save this as `stream_feed.pas` in the repository root and compile it with
+`fpc -Fusrc stream_feed.pas`. Run `.\stream_feed.exe` on Windows or
+`./stream_feed` on Linux and macOS.
+
+```pascal
+program stream_feed;
+
+{$mode objfpc}{$H+}
+
+uses SysUtils, Request;
+
+const
+  Base = 'http://127.0.0.1:18080';
+
+var
+  Received: Int64;
+  R: TResponse;
+
+function CountBytes(const Chunk: TBytes): Boolean;
+begin
+  Inc(Received, Length(Chunk));
+  Result := True;
+end;
+
+function ShowLine(const Line: string): Boolean;
+begin
+  WriteLn('[', Line, ']');
+  Result := Line <> 'gamma';
+end;
+
+begin
+  Received := 0;
+  R := Http.IterContent(Base + '/stream-bytes/10003', @CountBytes, 4096);
+  R.RaiseForStatus;
+  WriteLn(Received, ' bytes');
+
+  R := Http.IterLines(Base + '/stream-lines', @ShowLine);
+  R.RaiseForStatus;
+  if R.Stopped then WriteLn('Stopped at gamma');
+end.
+```
+
+The brackets make the blank line visible. The server splits both a CRLF
+and the two UTF-8 bytes of `é` across HTTP chunks. See [how the reader
+joins the pieces](how-it-works.md#streaming-responses).
+
+```text
+10003 bytes
+[alpha]
+[]
+[café]
+[gamma]
+Stopped at gamma
+```
+
+| Method | Callback receives | Optional third argument |
+| --- | --- | --- |
+| `IterContent` | A nonempty `TBytes` array you can keep | `ChunkSize` caps each delivery at 8192 bytes by default. Smaller chunks can arrive at any time. |
+| `IterLines` | A byte string without its LF, CRLF or CR terminator | `MaxLineBytes` limits one line to 1 MiB by default, excluding the terminator. |
+
+Both limits must be positive. Exceeding the line limit raises `ERequestError`.
+Use a function or an object method with the signature shown above. Return
+`True` to continue or `False` to stop. `R.Stopped` records that choice, while
+`R.OK` describes the HTTP status.
+
+- **Body bytes.** Gzip and deflate are decompressed as usual. Neither method
+  converts character encodings. Use `IterLines` for UTF-8 or other encodings
+  with single-byte CR and LF. Use `IterContent` for UTF-16 or binary formats.
+- **Line endings.** Blank lines are preserved. A final line without a
+  terminator arrives after a successful transfer. An empty body produces no
+  callbacks, and a trailing newline adds no extra line.
+- **Response.** Only the final 2xx body reaches the callback. Its `R.Text`
+  and `R.Bytes` are empty. Headers, status, URL and redirect history remain
+  available. Other statuses keep the body in `R.Text` as usual.
+- **Partial results.** A late network or checksum failure can occur after
+  delivery. Request-FP never replays delivered data. Stopping early skips
+  validation of the remaining body. Use [Download](#downloads-and-streaming)
+  if a file must appear only after the whole transfer succeeds.
+
 ### Downloads and streaming
 
 `Download` and `GetToStream` write the body as it arrives, so large files
@@ -569,6 +656,7 @@ else
 StatusCode: Integer
 URL: string
 History: TRedirectHistory
+Stopped: Boolean
 Encoding: string
 Text: string
 JSON: TJSONData
@@ -588,6 +676,8 @@ function Bytes: TBytes;
 
 - [`URL`, `History` and `IsRedirect`](#redirects) describe the final URL,
   the hops followed and whether this response points to a new location.
+- [`Stopped`](#streaming-chunks-and-lines) is true when a streaming callback
+  returned `False`.
 - [`Encoding` and `Text`](#response-text) expose the source charset and
   the decoded UTF-8 string. Assign `Encoding := ''` to restore detection.
 - `JSON` lazily parses `Text`. An empty body returns `nil`; a non-empty invalid
@@ -661,7 +751,7 @@ go unnoticed:
 - **How often:** 2 retries; waits 250 ms, then 500 ms.
 - **Retry-After:** honoured, in seconds or as a date. If it is longer than
   the timeout, the 429/503 response is returned without waiting.
-- **Downloads:** not retried once body bytes have been written.
+- **Streaming:** retries stop when delivery to a stream or callback begins.
 - After the last retry, the final response is returned (or the error raised).
 
 ```pascal

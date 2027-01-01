@@ -33,7 +33,8 @@ to its defaults.” It is optional for a newly declared session.
 Keep the same session for a series of calls. After a complete response the
 session can reuse the HTTP/1.1 connection, including its verified TLS channel.
 You can still read the previous `TResponse` while making the next call.
-Request-FP has already read the body into memory or your destination stream.
+By the time a call returns, Request-FP has finished delivering the body
+or closed the connection if the transfer stopped early.
 
 An **origin** is the scheme, host and effective port. For example,
 `https://api.example.com/users` and `https://api.example.com:443/orders`
@@ -273,6 +274,24 @@ mislabelled page, set `Response.Encoding := 'windows-1252'` before reading
 `Response.Text` or `Response.JSON`. The next request on the same connection
 detects its charset independently.
 
+## Streaming responses
+
+Use the same [chunk and line callbacks](Request.md#streaming-chunks-and-lines)
+with your session's base URL, headers, cookies and redirect policy.
+
+```pascal
+Session.SetBaseURL('http://127.0.0.1:18080');
+Response := Session.IterContent('/stream-bytes/10003', @CountBytes, 4096);
+Response.RaiseForStatus;
+Response := Session.IterLines('/stream-lines', @ShowLine);
+Response.RaiseForStatus;
+if Response.Stopped then WriteLn('Stopped at gamma');
+```
+
+A callback can return `False` without closing the session. Request-FP
+discards a connection with unread data. A complete response follows the
+usual [connection reuse rules](#connection-pooling).
+
 ## Downloads
 
 `Download` and `GetToStream` stream the body to a file or stream, with session
@@ -453,6 +472,10 @@ THttpSession = record
   // Streaming (OnProgress is optional: TProgressProc or TProgressEvent)
   function Download(const URL, FilePath: string; OnProgress): TResponse;
   function GetToStream(const URL: string; Stream: TStream; OnProgress): TResponse;
+  function IterContent(const URL: string; OnChunk: TChunkFunc;
+    ChunkSize: Integer = 8192): TResponse;  // also TChunkEvent
+  function IterLines(const URL: string; OnLine: TLineFunc;
+    MaxLineBytes: Integer = 1048576): TResponse;  // also TLineEvent
 
   // Exception-free: TryGet, TryGetWithParams, TryPost, TryPostJSON, TryPostForm,
   // TryPostMultipart, TryPut, TryPatch, TryDelete, TryHead, TrySend,

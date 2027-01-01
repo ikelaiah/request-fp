@@ -151,6 +151,7 @@ type
       OnProgressEvent: TProgressEvent = nil): TResponse;
     function DoStreamGet(const URL: string; Target: TStream;
       OnProgress: TProgressProc; OnProgressEvent: TProgressEvent): TResponse;
+    function Iterate(const URL: string; Target: TBodyIterator): TResponse;
     function DoDownload(const URL, FilePath: string;
       OnProgress: TProgressProc; OnProgressEvent: TProgressEvent): TResponse;
     function DoTextRequest(const Method, URL, Body: string; HasBody: Boolean;
@@ -242,6 +243,16 @@ type
     function TryDownload(const URL, FilePath: string): TRequestResult; overload;
     function TryDownload(const URL, FilePath: string; OnProgress: TProgressProc): TRequestResult; overload;
     function TryDownload(const URL, FilePath: string; OnProgress: TProgressEvent): TRequestResult; overload;
+    { Stream a 2xx GET through a function or object method. Return False
+      to stop. See THttp.IterContent and THttp.IterLines. }
+    function IterContent(const URL: string; OnChunk: TChunkFunc;
+      ChunkSize: Integer = DEFAULT_CHUNK_SIZE): TResponse; overload;
+    function IterContent(const URL: string; OnChunk: TChunkEvent;
+      ChunkSize: Integer = DEFAULT_CHUNK_SIZE): TResponse; overload;
+    function IterLines(const URL: string; OnLine: TLineFunc;
+      MaxLineBytes: Integer = DEFAULT_MAX_LINE_BYTES): TResponse; overload;
+    function IterLines(const URL: string; OnLine: TLineEvent;
+      MaxLineBytes: Integer = DEFAULT_MAX_LINE_BYTES): TResponse; overload;
     { Streams a GET response into Stream; see THttp.GetToStream. }
     function GetToStream(const URL: string; Stream: TStream): TResponse; overload;
     function GetToStream(const URL: string; Stream: TStream; OnProgress: TProgressProc): TResponse; overload;
@@ -467,6 +478,7 @@ begin
   R.Response.URL := '';
   R.Response.History := nil;
   R.Response.StatusCode := 0;
+  R.Response.Stopped := False;
 end;
 
 { TSimpleMap }
@@ -1454,6 +1466,39 @@ begin
     on E: Exception do
       SetTryFailure(Result, E);
   end;
+end;
+
+function THttpSession.Iterate(const URL: string; Target: TBodyIterator): TResponse;
+begin
+  try
+    Result := GetToStream(URL, Target);
+  finally
+    Target.Free;
+  end;
+end;
+
+function THttpSession.IterContent(const URL: string; OnChunk: TChunkFunc;
+  ChunkSize: Integer): TResponse;
+begin
+  Result := Iterate(URL, TBodyIterator.CreateChunks(ChunkSize, OnChunk, nil));
+end;
+
+function THttpSession.IterContent(const URL: string; OnChunk: TChunkEvent;
+  ChunkSize: Integer): TResponse;
+begin
+  Result := Iterate(URL, TBodyIterator.CreateChunks(ChunkSize, nil, OnChunk));
+end;
+
+function THttpSession.IterLines(const URL: string; OnLine: TLineFunc;
+  MaxLineBytes: Integer): TResponse;
+begin
+  Result := Iterate(URL, TBodyIterator.CreateLines(MaxLineBytes, OnLine, nil));
+end;
+
+function THttpSession.IterLines(const URL: string; OnLine: TLineEvent;
+  MaxLineBytes: Integer): TResponse;
+begin
+  Result := Iterate(URL, TBodyIterator.CreateLines(MaxLineBytes, nil, OnLine));
 end;
 
 function THttpSession.GetToStream(const URL: string; Stream: TStream): TResponse;

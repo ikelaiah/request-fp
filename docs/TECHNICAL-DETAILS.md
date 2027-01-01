@@ -60,6 +60,13 @@ and supports consecutive members. The decoder can write to the target
 before the final checksum is available. `Download` commits only after all
 checks succeed. For `GetToStream`, the caller owns any partial output.
 
+`IterContent` and `IterLines` use a write-only `TBodyIterator` as the
+`GetToStream` target. It splits decoded writes into bounded chunks or
+buffers one line at a time. `TResponseSink.Finish` flushes a final line
+only after length and decoder checks pass. Returning `False` unwinds the
+HTTP reader, so an incomplete connection never enters the session pool.
+The response retains its metadata and sets `Stopped`.
+
 ## Character decoding
 
 `TResponse` keeps the body bytes after decompression. Only the text and

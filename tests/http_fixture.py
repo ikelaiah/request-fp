@@ -307,6 +307,25 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_encoded(path)
         elif path == "/latin1":
             self.send_bytes(200, b"caf\xe9", 'text/plain; charset="ISO-8859-1"')
+        elif path == "/stream-live":
+            # The client must receive the first line and stop without waiting
+            # for the rest of the body. Bound the wait if a test fails.
+            self.send_response(200)
+            self.send_header("Content-Length", "1024")
+            self.end_headers()
+            self.wfile.write(b"ready\n")
+            self.close_connection = True
+            self.connection.settimeout(5)
+            self.connection.recv(1)
+        elif path == "/stream-lines":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            # Split both a CRLF and a UTF-8 character across HTTP chunks.
+            for part in (b"alpha\r", b"\n\ncaf\xc3", b"\xa9\rgamma\nlast"):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\n\r\n")
         elif path in ("/close", "/silent-close"):
             self.send_response(200)
             if path == "/close":
