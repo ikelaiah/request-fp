@@ -13,6 +13,7 @@ type
   published
     procedure TextAndBytes;
     procedure CompressedSessionJSON;
+    procedure UnicodeJSONKeysAndEscapes;
     procedure UnicodeSignatures;
     procedure CharsetParameters;
     procedure AutomaticFallback;
@@ -82,6 +83,20 @@ begin
   AssertBytes(Cafe, Value.FindPath('message').AsString);
   AssertBytes('{"message":"' + Cafe + '"}', R.Text);
   AssertEquals('ok', Session.Get('/health').Text);
+end;
+
+procedure TEncodingTests.UnicodeJSONKeysAndEscapes;
+var
+  R: TResponse;
+begin
+  R.SetContent('{"caf'#$C3#$A9'":"\uD83D\uDE00","accent":"\u00e9"}');
+  AssertBytes(Cafe, TJSONObject(R.JSON).Names[0]);
+  AssertBytes(Smile, R.JSON.Items[0].AsString);
+  AssertBytes(#$C3#$A9, R.JSON.Items[1].AsString);
+  R.SetContent('["\u4e2d\u6587","\\u00e9","\u0022"]');
+  AssertBytes(#$E4#$B8#$AD#$E6#$96#$87, R.JSON.Items[0].AsString);
+  AssertBytes('\u00e9', R.JSON.Items[1].AsString);
+  AssertBytes('"', R.JSON.Items[2].AsString);
 end;
 
 procedure TEncodingTests.UnicodeSignatures;

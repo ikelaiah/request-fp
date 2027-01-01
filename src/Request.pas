@@ -1003,6 +1003,79 @@ begin
   Result := FText;
 end;
 
+{ FPC 3.2's scanner can convert a single \u escape through the system code
+  page or truncate two adjacent escapes to four bytes. Expand non-ASCII
+  BMP characters only. Leave syntax, surrogate pairs and validation to FPC. }
+function PrepareJSON(const Body: string): string;
+var
+  I, N: SizeInt;
+  Code: Word;
+  Encoded: RawByteString;
+begin
+  if Pos('\u', Body) = 0 then Exit(Body);
+  SetLength(Result, Length(Body));
+  I := 1;
+  N := 0;
+  while I <= Length(Body) do
+  begin
+    if (Body[I] = '\') and (I < Length(Body)) then
+    begin
+      if (Body[I+1] = 'u') and (Length(Body) - I >= 5) and
+         (HexToBin(@Body[I+2], PChar(@Code), 2) = 2) then
+      begin
+        Code := BEtoN(Code);
+        if (Code >= $80) and ((Code < $D800) or (Code > $DFFF)) then
+        begin
+          Encoded := UTF8Encode(UnicodeString(WideChar(Code)));
+          Move(Encoded[1], Result[N+1], Length(Encoded));
+          Inc(N, Length(Encoded));
+          Inc(I, 6);
+          Continue;
+        end;
+      end;
+      // Consume the escape together so a literal \\ never starts a \u.
+      Inc(N);
+      Result[N] := Body[I];
+      Inc(I);
+    end;
+    Inc(N);
+    Result[N] := Body[I];
+    Inc(I);
+  end;
+  SetLength(Result, N);
+end;
+
+type
+  { With joUTF8 the scanner already returns UTF-8. The FPC 3.2 reader can
+    convert those bytes again through a lossy system string manager.
+    Preserve the scanner's bytes for both keys and values. }
+  TResponseJSONParser = class(TJSONParser)
+  private
+    function UTF8Token: TJSONStringType;
+  protected
+    procedure KeyValue(const AKey: TJSONStringType); override;
+    procedure StringValue(const AValue: TJSONStringType); override;
+  end;
+
+function TResponseJSONParser.UTF8Token: TJSONStringType;
+var
+  Token: RawByteString;
+begin
+  Token := CurrentTokenString;
+  SetCodePage(Token, CP_UTF8, False);
+  Result := Token;
+end;
+
+procedure TResponseJSONParser.KeyValue(const AKey: TJSONStringType);
+begin
+  inherited KeyValue(UTF8Token);
+end;
+
+procedure TResponseJSONParser.StringValue(const AValue: TJSONStringType);
+begin
+  inherited StringValue(UTF8Token);
+end;
+
 function TResponse.GetJSON: TJSONData;
 var
   Parser: TJSONParser;
@@ -1013,7 +1086,7 @@ begin
     Body := GetText;
     if Body = '' then Exit(nil);
     try
-      Parser := TJSONParser.Create(Body, [joUTF8]);
+      Parser := TResponseJSONParser.Create(PrepareJSON(Body), [joUTF8]);
       try
         FJSON := Parser.Parse;
       finally
