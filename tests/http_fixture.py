@@ -297,6 +297,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
+    def do_CONNECT(self):
+        # Reject rather than relay. Only the isolated TLS fixture opens tunnels.
+        valid = self.path == self.headers.get("Host") == "example.invalid:443"
+        self.send_bytes(403 if valid else 400, b"", "text/plain")
+
     def do_GET(self):
         path = urlsplit(self.path).path
 

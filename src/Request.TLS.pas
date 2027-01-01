@@ -5,7 +5,7 @@ unit Request.TLS;
 interface
 
 uses
-  SysUtils, fphttpclient, opensslsockets;
+  SysUtils, fphttpclient, opensslsockets, Request.Proxy;
 
 type
   { Raised internally and mapped to ECertificateError by Request. }
@@ -13,15 +13,22 @@ type
 
   { Per-client configuration, also used for every redirect and retry. }
   TRequestHTTPClient = class(TFPHTTPClient)
+  protected
+    procedure ConnectToServer(const AHost: string; APort: Integer;
+      UseSSL: Boolean = False); override;
   public
     CABundle: string;
+    Tunnel: TConnectTarget;
   end;
 
   TVerifiedSocketHandler = class(TOpenSSLSocketHandler)
+  private
+    function ConnectThroughProxy(const Host: string): Boolean;
   protected
     function InitContext(NeedCertificate: Boolean): Boolean; override;
   public
     CABundle: string;
+    Tunnel: TConnectTarget;
     function Connect: Boolean; override;
   end;
 
@@ -289,6 +296,28 @@ begin
   end;
 end;
 
+procedure TRequestHTTPClient.ConnectToServer(const AHost: string; APort: Integer;
+  UseSSL: Boolean);
+begin
+  if Tunnel.ProxyHost = '' then
+    inherited ConnectToServer(AHost, APort, UseSSL)
+  else
+    inherited ConnectToServer(Tunnel.ProxyHost, Proxy.Port, True);
+end;
+
+function TVerifiedSocketHandler.ConnectThroughProxy(const Host: string): Boolean;
+begin
+  // FPC's Connect derives SNI (and on newer versions, the peer name)
+  // from the TCP socket. That host is the proxy, so bind TLS explicitly
+  // to the tunnel destination using the same trust context as direct TLS.
+  Result := InitContext(False) and CheckSSL(SSL.SetFD(Socket.Handle));
+  if Result and not IsIPAddress(Host) then
+    Result := CheckSSL(SSL.Ctrl(SSL_CTRL_SET_TLSEXT_HOSTNAME,
+      TLSEXT_NAMETYPE_host_name, PAnsiChar(Host)));
+  Result := Result and CheckSSL(SSL.Connect) and DoVerifyCert;
+  SetSSLActive(Result);
+end;
+
 function TVerifiedSocketHandler.Connect: Boolean;
 const
   X509_V_ERR_HOSTNAME_MISMATCH = 62;
@@ -298,7 +327,13 @@ var
   Code: clong;
   ErrorText: function(Error: clong): PAnsiChar; cdecl;
 begin
-  Host := (Socket as TInetSocket).Host;
+  if Tunnel.ProxyHost <> '' then
+  begin
+    Host := OpenTunnel(Socket, Tunnel);
+    Tunnel.Authorization := '';
+  end
+  else
+    Host := (Socket as TInetSocket).Host;
   // OpenSSL treats a leading dot as a request to match any subdomain.
   if (Host = '') or (Host[1] = '.') or (Pos(#0, Host) > 0) or (Pos('*', Host) > 0) then
     raise ETLSVerificationError.Create('invalid HTTPS hostname');
@@ -310,7 +345,10 @@ begin
   {$ELSE}
   VerifyPeerCert := True;
   {$ENDIF}
-  Result := inherited Connect;
+  if Tunnel.ProxyHost <> '' then
+    Result := ConnectThroughProxy(Host)
+  else
+    Result := inherited Connect;
   if VerifyPeerCert and Assigned(SSL) then
   begin
     Code := SSL.VerifyResult;

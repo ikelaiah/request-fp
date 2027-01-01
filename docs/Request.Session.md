@@ -366,17 +366,26 @@ resets it. See [private certificate authorities](SSL-HTTPS-GUIDE.md#private-cert
 
 ## Proxy
 
+The [proxy setting](Request.md#proxy) applies to every request from this
+session. It is independent of `Http.SetProxy`.
+
 ```pascal
-Session.SetProxy('proxy.local', 3128, 'user', 'secret');
+Session.SetProxy('proxy.local', 3128, ProxyUser, ProxyPassword);
+Response := Session.Get('https://api.example.com/profile');
+Response.RaiseForStatus;
 Session.SetProxy('', 0);  // remove
 ```
 
-Like `Http.SetProxy`, this covers `http://` URLs only; `https://` requests
-raise `ERequestError` while a proxy is set.
+HTTP requests use ordinary forwarding. For HTTPS, the session opens a
+CONNECT tunnel and verifies the destination. Later requests to the same
+origin can reuse that tunnel. A different host or port needs its own
+tunnel, including during a redirect. Changing the proxy or its credentials
+closes idle connections. Omitting the credentials selects an anonymous proxy.
 
 ## Retries
 
-Sessions skip retries for decoding errors, certificate failures and timeouts. They retry
+Sessions skip retries for proxy refusals, decoding errors, certificate
+failures and timeouts. They retry
 GET, HEAD, PUT and DELETE on other network errors, 429 and 503
 (2 retries, 250 ms then 500 ms), like the
 [stateless API](Request.md#retries):

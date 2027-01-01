@@ -1114,8 +1114,8 @@ begin
     on E: ERequestError do
       Msg := E.Message;
   end;
-  AssertTrue('HTTPS through a proxy is refused clearly',
-    Pos('not supported', Msg) > 0);
+  AssertTrue('Session reports the CONNECT refusal: ' + Msg,
+    (Pos('CONNECT', Msg) > 0) and (Pos('403', Msg) > 0));
 
   FSession.SetProxy('', 0);
   R := FSession.Get('/get');

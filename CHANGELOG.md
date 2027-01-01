@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `Http.SetProxy` and `Session.SetProxy` now support [HTTPS through an HTTP
+  proxy](docs/Request.md#proxy) using CONNECT. Destination TLS verification
+  stays enabled. Rejected or malformed CONNECT responses raise `EProxyError`.
+  Include `Request.Proxy.pas` when copying units manually. Invalid proxy
+  settings now raise an error before replacing the current configuration.
 - [Stream chunks and lines](docs/Request.md#streaming-chunks-and-lines)
   with `Http.IterContent` and `Http.IterLines` or their session equivalents.
   Return `False` from the callback to stop reading and check `Response.Stopped`.

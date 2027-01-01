@@ -36,6 +36,8 @@ type
   ETimeoutError = class(ENetworkError);
   { Certificate, hostname or trust configuration failure. Never retried. }
   ECertificateError = class(ENetworkError);
+  { Invalid proxy settings or a refused or malformed CONNECT response. }
+  EProxyError = class(ERequestError);
   { Invalid or incomplete compressed response. Never retried. }
   EContentDecodingError = class(ERequestError);
   { Following the next Location would exceed the configured limit. }
@@ -622,9 +624,8 @@ type
     class procedure SetConnectTimeout(Milliseconds: Integer); static;
     class function GetConnectTimeout: Integer; static;
 
-    { Sends http:// requests through an HTTP proxy. FPC 3.2.2 cannot tunnel
-      HTTPS through a proxy, so an https:// request raises ERequestError
-      while a proxy is set. SetProxy('', 0) removes it. }
+    { HTTP forward proxy with optional Basic authentication. HTTPS uses
+      CONNECT and verifies the destination. SetProxy('', 0) removes it. }
     class procedure SetProxy(const Host: string; Port: Integer;
       const UserName: string = ''; const Password: string = ''); static;
   end;
@@ -669,8 +670,9 @@ function CheckedRedirectLimit(Limit: Integer): Byte;
   Reject HTTPS downgrades before FPC can resend any request data. }
 procedure DropAuthOnHostChange(Client: TFPHTTPClient; const Source,
   Dest: string);
-{ Raises ERequestError for an https:// URL while Client has a proxy set,
-  because FPC 3.2.2 cannot tunnel HTTPS through a proxy. }
+{ Check settings before changing the current proxy or closing pooled sockets. }
+procedure ValidateProxy(const Host: string; Port: Integer);
+{ A bare TFPHTTPClient lacks Request-FP's CONNECT socket handling. }
 procedure CheckProxySupport(Client: TFPHTTPClient; const URL: string);
 { Appends URL-encoded Params to URL. }
 function AppendQueryParams(const URL: string;
@@ -692,7 +694,8 @@ const
 implementation
 
 uses
-  ssockets, DateUtils, base64, Request.TLS, Request.Compression, Request.Encoding;
+  ssockets, DateUtils, base64, Request.TLS, Request.Proxy, Request.Compression,
+  Request.Encoding;
 
 { FPC 3.2.x exposes the OpenSSL library names as writable variables
   (DLLSSLName, DLLUtilName, DLLVersions). FPC 3.3.1 (main, used by
@@ -1385,17 +1388,21 @@ begin
     raise ERequestError.Create('Refusing redirect from HTTPS to an insecure URL');
 end;
 
-procedure CheckHTTPSProxy(Client: TFPHTTPClient);
+procedure ValidateProxy(const Host: string; Port: Integer);
 begin
-  if (Client.Proxy.Host <> '') and (Client.Proxy.Port > 0) then
-    raise ERequestError.Create('HTTPS through a proxy is not supported ' +
-      '(FPC 3.2.2 has no CONNECT tunnel); remove the proxy for https:// URLs');
+  if (Host = '') and (Port = 0) then Exit;
+  if (Trim(Host) = '') or (Pos('://', Host) > 0) or (Pos('@', Host) > 0) or
+     (Pos(#0, Host) > 0) or (Pos(#13, Host) > 0) or (Pos(#10, Host) > 0) then
+    raise EProxyError.Create('Use a proxy hostname without a scheme or credentials');
+  if (Port < 1) or (Port > High(Word)) then
+    raise EProxyError.Create('Proxy port must be between 1 and 65535');
 end;
 
 procedure CheckProxySupport(Client: TFPHTTPClient; const URL: string);
 begin
-  if SameText(ParseURI(URL).Protocol, 'https') then
-    CheckHTTPSProxy(Client);
+  if (Client.Proxy.Host <> '') and not (Client is TRequestHTTPClient) and
+      SameText(ParseURI(URL, False).Protocol, 'https') then
+    raise EProxyError.Create('HTTPS proxy CONNECT requires a Request-FP client');
 end;
 
 type
@@ -1416,12 +1423,16 @@ begin
   Handler := nil;
   if not UseSSL then
     Exit;
-  // This hook also runs for HTTPS reached through a redirect from HTTP.
-  CheckHTTPSProxy(TFPHTTPClient(Sender));
+  // SendHop must have selected the tunnel before any HTTPS connection.
+  if TFPHTTPClient(Sender).Proxy.Host <> '' then
+    raise EProxyError.Create('HTTPS proxy CONNECT was not initialized');
   EnsureSSL;
   Verified := TVerifiedSocketHandler.Create;
   if Sender is TRequestHTTPClient then
+  begin
     Verified.CABundle := TRequestHTTPClient(Sender).CABundle;
+    Verified.Tunnel := TRequestHTTPClient(Sender).Tunnel;
+  end;
   Handler := Verified;
 end;
 
@@ -1927,6 +1938,48 @@ begin
   end;
 end;
 
+procedure SendHop(Client: TFPHTTPClient; const Method, URL: string; Sink: TResponseSink);
+var
+  URI: TURI;
+  C: TRequestHTTPClient;
+  HasProxy, UseTunnel: Boolean;
+  I: Integer;
+begin
+  HasProxy := Client.Proxy.Host <> '';
+  if HasProxy then
+    URI := ParseURI(URL, False);
+  UseTunnel := HasProxy and SameText(URI.Protocol, 'https');
+  // Proxy credentials belong only on the proxy-facing request.
+  if not HasProxy or UseTunnel then
+    for I := Client.RequestHeaders.Count - 1 downto 0 do
+      if SameText(Trim(Client.RequestHeaders.Names[I]), 'Proxy-Authorization') then
+        Client.RequestHeaders.Delete(I);
+  if not UseTunnel then
+  begin
+    Client.HTTPMethod(Method, URL, Sink, []);
+    Exit;
+  end;
+
+  CheckProxySupport(Client, URL);
+  C := Client as TRequestHTTPClient;
+  if URI.Host = '' then
+    raise EProxyError.Create('Missing host for proxy CONNECT');
+  C.Tunnel.Host := URI.Host;
+  C.Tunnel.Port := EffectivePort(URI);
+  if C.Proxy.UserName <> '' then
+    C.Tunnel.Authorization := KVBasic(C.Proxy.UserName, C.Proxy.Password).Value;
+  // FPC would otherwise send an absolute URL and proxy credentials inside
+  // the tunnel. Route only the TCP connection through the proxy instead.
+  C.Tunnel.ProxyHost := C.Proxy.Host;
+  C.Proxy.Host := '';
+  try
+    C.HTTPMethod(Method, URL, Sink, []);
+  finally
+    C.Proxy.Host := C.Tunnel.ProxyHost;
+    C.Tunnel := Default(TConnectTarget);
+  end;
+end;
+
 { One attempt starts at the original URL, even after a retry. Let FPC
   handle one exchange at a time so we can decide what to send on each hop. }
 procedure FollowRedirects(Client: TFPHTTPClient; Sink: TResponseSink;
@@ -1940,7 +1993,7 @@ begin
     Sink.Reset;
     if Assigned(Client.RequestBody) then
       Client.RequestBody.Position := 0;
-    Client.HTTPMethod(Method, URL, Sink, []);
+    SendHop(Client, Method, URL, Sink);
     if not Sink.FFollowRedirects or Client.Terminated then Exit;
     Hop.Location := RedirectLocation(Client);
     if Hop.Location = '' then Exit;
@@ -1999,6 +2052,8 @@ begin
       raise;
     on E: EDecodeError do
       raise EContentDecodingError.Create('Cannot decode response: ' + E.Message);
+    on E: ETunnelError do
+      raise EProxyError.Create(E.Message);
     on E: ETLSVerificationError do
       raise ECertificateError.Create('TLS certificate verification failed: ' + E.Message);
     on E: Exception do
@@ -2537,6 +2592,7 @@ end;
 class procedure THttp.SetProxy(const Host: string; Port: Integer;
   const UserName: string; const Password: string);
 begin
+  ValidateProxy(Host, Port);
   GProxyHost := Host;
   GProxyPort := Port;
   GProxyUser := UserName;

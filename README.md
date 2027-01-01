@@ -66,6 +66,7 @@ services, see [private certificate authorities](docs/SSL-HTTPS-GUIDE.md#private-
 | Verify HTTPS | Enabled by default | Enabled by default |
 | Read gzip or deflate | [Automatic](https://requests.readthedocs.io/en/latest/user/quickstart/#binary-response-content) | Automatic, including downloads |
 | Pool connections and keep cookies | `requests.Session()` | Declare `Session: THttpSession` |
+| Route HTTPS through an HTTP proxy | `proxies={'https': 'http://proxy.local:3128'}` | `Session.SetProxy('proxy.local', 3128)` |
 | Process binary chunks | `r.iter_content(8192)` | `Http.IterContent(URL, @ReadChunk, 8192)` |
 | Read a live feed | `r.iter_lines()` | `Http.IterLines(URL, @ReadLine)` |
 | Stream to disk | `stream=True` and `iter_content()` | `Http.Download(URL, FilePath)` |
@@ -200,6 +201,20 @@ Response := Http.PostMultipart('https://api.example.com/upload',
 
 The key in the files array is the form field name; the value is the local file
 path.
+
+### Use an HTTP proxy
+
+```pascal
+Session.SetProxy('proxy.local', 3128);
+Response := Session.Get('https://api.example.com/health');
+Response.RaiseForStatus;
+```
+
+The same setting forwards HTTP requests and opens a CONNECT tunnel for
+HTTPS. Request-FP verifies the destination certificate and hostname inside
+the tunnel. Use `Http.SetProxy` for stateless calls or `SetProxy('', 0)`
+to remove the proxy. See [proxy setup](docs/Request.md#proxy) for Basic
+authentication, troubleshooting and a local example.
 
 ### Read a feed as it arrives
 
@@ -340,7 +355,7 @@ complete API.
 ## Installation
 
 1. Clone this repository or copy `Request.pas`, `Request.TLS.pas`,
-   `Request.Compression.pas` and `Request.Encoding.pas` from `src`.
+   `Request.Proxy.pas`, `Request.Compression.pas` and `Request.Encoding.pas` from `src`.
    Add `Request.Session.pas` for sessions.
 2. Add the `src` directory to the project's unit search path.
 3. Add `Request` to your `uses` clause.
@@ -382,6 +397,7 @@ Http.GetToStream(URL, Stream)
 Http.IterContent(URL, @ReadChunk)
 Http.IterLines(URL, @ReadLine)
 Http.SetTimeout(10000)
+Http.SetProxy('proxy.local', 3128)
 Http.SetRedirects(True, 5)
 Http.SetRetry(2, 250)   // default; SetRetry(0, 0) disables
 

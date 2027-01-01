@@ -186,15 +186,83 @@ before using authentication over HTTPS.
 
 ### Proxy
 
+Pass an HTTP proxy's hostname and port. One setting covers HTTP and HTTPS.
+Use a [session](Request.Session.md#proxy) to limit the setting to one client.
+
 ```pascal
-Http.SetProxy('proxy.local', 3128);                   // all Http requests
-Http.SetProxy('proxy.local', 3128, 'user', 'secret'); // with proxy auth
-Http.SetProxy('', 0);                                 // remove
+Http.SetProxy('proxy.local', 3128);
+try
+  Response := Http.Get('https://api.example.com/health');
+  Response.RaiseForStatus;
+finally
+  Http.SetProxy('', 0);
+end;
 ```
 
-The proxy is used for `http://` URLs only. FPC 3.2.2 cannot tunnel HTTPS
-through a proxy, so an `https://` request raises `ERequestError` while a proxy
-is set.
+Use a bare hostname or IPv4 address and a port from 1 to 65535. Invalid
+settings leave the previous configuration in place. The connection to the
+proxy uses plain HTTP. TLS connections to the proxy itself and SOCKS
+proxies are unsupported.
+
+| Destination | What happens |
+| --- | --- |
+| `http://` | The proxy receives the full HTTP request, including the URL and body. |
+| `https://` | The proxy receives a [CONNECT](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6) request with the destination host and port. Request-FP then verifies the [destination's certificate and name](SSL-HTTPS-GUIDE.md#https-through-an-http-proxy) before sending the application request. |
+
+**Proxy authentication.** Supply the optional username and password to
+`SetProxy`. For HTTPS these credentials go only on CONNECT. Request-FP
+removes any manually supplied `Proxy-Authorization` header from requests
+to the destination. Keep API credentials in the usual request headers.
+
+```pascal
+Http.SetProxy('proxy.local', 3128, ProxyUser, ProxyPassword);
+Response := Http.Get(URL, [KVBearer(ApiToken)]);
+```
+
+Use a trusted network for [Basic proxy authentication](https://www.rfc-editor.org/rfc/rfc7617.html#section-4).
+The proxy receives these credentials before TLS starts. Basic encoding
+provides no encryption.
+
+**If the tunnel fails**, Request-FP never falls back to a direct connection.
+A proxy refusal or malformed reply raises `EProxyError`. A `Try*` call
+returns `Success = False`, status zero and an error message. A CONNECT
+status of 407 means the proxy needs valid credentials. A 403 typically
+means the proxy policy blocked the destination or port. An HTTP 403 from
+the destination after CONNECT succeeds is a normal `TResponse`.
+
+#### Try a tunnel locally
+
+The test harness starts a loopback proxy and HTTPS server and gives the
+program a temporary CA file. Only this proxy can resolve `origin.invalid`.
+Save the following as `proxy_demo.pas` at the repository root.
+
+```pascal
+program proxy_demo;
+
+{$mode objfpc}{$H+}
+
+uses SysUtils, Request, Request.Session;
+
+var
+  Session: THttpSession;
+  R: TResponse;
+begin
+  Session.SetProxy('127.0.0.1', StrToInt(GetEnvironmentVariable('REQUEST_FP_TEST_PROXY')));
+  Session.SetCABundle(GetEnvironmentVariable('REQUEST_FP_TEST_CA'));
+  Session.SetBaseURL('https://origin.invalid:' + GetEnvironmentVariable('REQUEST_FP_TEST_TLS_DNS'));
+  R := Session.Get('/health');
+  R.RaiseForStatus;
+  WriteLn(R.StatusCode, '  ', R.Text);
+end.
+```
+
+Compile with `fpc -Fusrc proxy_demo.pas`. With Python and OpenSSL 3 on
+your PATH, run `python tests/with_tls.py .\proxy_demo.exe` on Windows or
+`python3 tests/with_tls.py ./proxy_demo` on Linux and macOS.
+
+```text
+200  ok
+```
 
 ### Timeout
 
@@ -731,6 +799,7 @@ Stateless methods separate transport success from HTTP status:
     socket, or TLS failures;
   - `EContentDecodingError` for invalid compressed data or a decoding limit
   - `ETooManyRedirects` when following another redirect would exceed the limit
+  - `EProxyError` for invalid [proxy settings](#proxy) or a rejected or malformed CONNECT response
   - plain `ERequestError` for other request errors.
 - A server response such as 404 or 500 is returned as `TResponse`.
 - Call `Response.RaiseForStatus` if your application wants non-2xx responses

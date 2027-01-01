@@ -4,8 +4,8 @@
 
 `Request.TLS` supplies an OpenSSL socket handler for HTTPS connections,
 including redirects from HTTP. It completes verification inside `Connect`,
-before FPC writes a request. It uses the destination socket's hostname,
-independent of custom HTTP headers.
+before FPC writes the application request. It uses the URL's destination
+hostname, independent of custom HTTP headers and any configured proxy.
 
 - **Linux** uses [OpenSSL's default verify paths](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/).
   OpenSSL verifies the chain during the handshake.
@@ -27,6 +27,25 @@ against the leaf certificate. They distinguish DNS and IP SANs and reject
 common-name fallback and partial-label wildcards. Missing OpenSSL functions
 fail verification. The functions are resolved from the library handles
 already loaded by FPC.
+
+## HTTP CONNECT
+
+`SendHop` selects the [proxy mode](Request.md#proxy) separately for each
+redirect and retry. For HTTPS, it temporarily disables FPC's forward-proxy
+formatting and routes the TCP connection to the configured proxy. This
+keeps the application's request target in origin form and prevents FPC
+from adding proxy credentials inside the tunnel.
+
+`Request.Proxy` borrows the connected socket for the plaintext
+[CONNECT exchange](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6).
+The socket's I/O timeout applies. Informational responses and final headers
+share a 32 KiB limit. Only a successful 2xx reply starts TLS. Protocol
+errors raise `EProxyError` without copying untrusted proxy text into logs.
+
+The TCP host is the proxy, so `TVerifiedSocketHandler` supplies the
+destination DNS name explicitly for SNI and checks the destination's
+identity with the same verification code used for direct TLS. The session
+pool still keys connections by the destination origin.
 
 ## Redirects
 
